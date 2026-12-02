@@ -1,0 +1,7 @@
+:root { color-scheme: dark; font-family: system-ui, sans-serif; background: #101923; color: #f5f7fa; }
+body { margin: 0; }
+main { max-width: 64rem; margin: 0 auto; padding: clamp(1.25rem, 5vw, 4rem); }
+h1 { font-size: clamp(2rem, 6vw, 3.5rem); line-height: 1.1; margin: 1rem 0; }
+p { color: #c9d3df; }
+section { margin-top: 3rem; padding: 1.5rem; border: 1px solid #3b5066; border-radius: 0.75rem; background: #192738; }
+section h2 { margin-top: 0; }
