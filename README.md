@@ -1,4 +1,4 @@
-<p align="center"><img src="public/railview.svg" width="80" height="80" alt="Logo RailView Switzerland"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/Boyhood-D/railview-switzerland/687318150e21c51b5536d54afd35f721dfdf473b/public/railview.svg" width="80" height="80" alt="Logo RailView Switzerland"></p>
 
 <h1 align="center">RailView Switzerland</h1>
 
