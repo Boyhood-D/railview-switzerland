@@ -1,4 +1,6 @@
-# RailView Switzerland
+<p align="center"><img src="public/railview.svg" width="80" height="80" alt="Logo RailView Switzerland"></p>
+
+<h1 align="center">RailView Switzerland</h1>
 
 A map for following passenger trains across Switzerland, from SBB CFF FFS services to regional networks.
 
