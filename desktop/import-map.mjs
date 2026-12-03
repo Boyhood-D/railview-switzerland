@@ -41,7 +41,25 @@ function extract(record, outputPolylines) {
   readGeometry();
   if (offset !== buffer.length) throw new Error('Unexpected bytes at end of geometry');
 }
-for (const record of database.prepare('SELECT geom FROM Segment ORDER BY id').iterate()) extract(record, segments);
+const nodes = new Map();
+for (const data of database.prepare("SELECT interlis_oid, Numero, geom FROM NoeudReseau").iterate()) {
+  const geom = Buffer.from(data.geom);
+  const east = geom.readDoubleLE(8);
+  const north = geom.readDoubleLE(24);
+  nodes.set(data.interlis_oid, { number: data.Numero || 0, point: convert(east, north) });
+}
+for (const record of database.prepare('SELECT geom, rNoeudDebut, rNoeudFin FROM Segment ORDER BY id').iterate()) {
+  const lines = [];
+  extract(record, lines);
+  if (lines.length !== 1) throw new Error('Expected one line per railway segment');
+  const track = lines[0];
+  const first = nodes.get(record.rNoeudDebut);
+  const last = nodes.get(record.rNoeudFin);
+  const delta = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  if (delta(track[0], first.point) + delta(track.at(-1), last.point) >
+      delta(track.at(-1), first.point) + delta(track[0], last.point)) track.reverse();
+  segments.push({ track, record, first, last });
+}
 database.close();
 const boundary = new DatabaseSync(borderPath, { readOnly: true });
 const rings = [];
@@ -72,7 +90,8 @@ for (const row of readFileSync(namesPath, 'utf8').split('\n')) {
 const places = [...names.values()].sort((a, b) => b.population - a.population);
 const lines = [
   ...rings.map(ring => 'B\t' + ring.flat().join(' ')),
-  ...segments.map(track => 'R\t' + track.flat().join(' ')),
+  ...segments.map(({track, record, first, last}) => ['R', track.flat().join(' '),
+    record.rNoeudDebut, record.rNoeudFin, first.number, last.number].join('\t')),
   ...places.map(({name, point, population}) => ['P', ...point, population, name].join('\t'))
 ];
 writeFileSync(output, gzipSync(lines.join('\n')));

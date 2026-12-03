@@ -11,8 +11,8 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("RailView Switzerland")]
 [assembly: System.Reflection.AssemblyProduct("RailView Switzerland")]
-[assembly: System.Reflection.AssemblyVersion("0.2.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.2.0.0")]
+[assembly: System.Reflection.AssemblyVersion("0.2.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.2.1.0")]
 
 sealed class Train
 {
@@ -21,6 +21,8 @@ sealed class Train
     public double X, Y, HeadingX, HeadingY;
     public int Remaining;
     public int? Delay;
+    public RailPath Path;
+    public double Progress;
     public DateTime ServiceDate;
     public string Key { get { return Trip.Id + "/" + ServiceDate.Ticks; } }
 }
@@ -48,16 +50,21 @@ sealed class RailView : Form
     Schedule schedule;
     Station[] mapStations = Cities;
     readonly Geography geography = Geography.Load();
+    readonly RailNetwork network;
     Bitmap baseMap;
     int mapRevision = -1;
     string realtimeKey = Environment.GetEnvironmentVariable("RAILVIEW_GTFS_RT_KEY");
     Realtime realtime;
+    ServiceAlerts alerts;
+    string alertKey = Environment.GetEnvironmentVariable("RAILVIEW_GTFS_SA_KEY");
+    DateTime nextAlertPoll;
     DateTime nextPoll;
     string realtimeStatus = "";
     readonly Button details;
     Dictionary<string, Train> previousPositions = new Dictionary<string, Train>();
     readonly Stopwatch motion = Stopwatch.StartNew();
-    List<Trip> today = new List<Trip>(), yesterday = new List<Trip>();
+    ServiceWindow today, yesterday;
+    Realtime indexedFeed;
     DateTime serviceDate, lastTick;
     List<Train> trains = new List<Train>();
     bool refreshing;
@@ -78,6 +85,7 @@ sealed class RailView : Form
 
     public RailView(string initialSchedule = null)
     {
+        network = new RailNetwork(geography.Tracks);
         Text = "RailView Switzerland";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -133,7 +141,9 @@ sealed class RailView : Form
         };
         sidebar.Controls.Add(list, 0, 3);
         detail.Dock = DockStyle.Fill;
-        detail.Padding = new Padding(0, 9, 0, 0);
+        detail.Padding = new Padding(11, 8, 9, 0);
+        detail.BackColor = ControlSurface;
+        detail.Margin = new Padding(0, 6, 0, 5);
         detail.ForeColor = Muted;
         sidebar.Controls.Add(detail, 0, 4);
         details = Button("Voir la fiche du train", OpenDetails);
@@ -177,11 +187,12 @@ sealed class RailView : Form
             {
                 lastTick = now;
                 PollRealtime(now);
+                PollAlerts(now);
                 UpdateTrains();
             }
             map.Invalidate();
         };
-        FormClosed += (sender, args) => { timer.Dispose(); if (baseMap != null) baseMap.Dispose(); };
+        FormClosed += (sender, args) => { timer.Dispose(); network.Dispose(); if (baseMap != null) baseMap.Dispose(); };
         SetSchedule(CreateDemo());
     }
 
@@ -201,7 +212,7 @@ sealed class RailView : Form
 
     void ApplyTheme(Control control)
     {
-        control.BackColor = control is Button || control is TextBox ? ControlSurface : Surface;
+        control.BackColor = control is Button || control is TextBox || control == detail ? ControlSurface : Surface;
         control.ForeColor = control == source || control == detail ? Muted : Ink;
         foreach (Control child in control.Controls) ApplyTheme(child);
     }
@@ -211,6 +222,15 @@ sealed class RailView : Form
         var button = new Button { Text = text, AutoSize = true, Height = 35, Padding = new Padding(10, 0, 10, 0),
             FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(243, 246, 249), Cursor = Cursors.Hand };
         button.FlatAppearance.BorderSize = 0;
+        button.SizeChanged += (sender, args) => {
+            if (button.Width < 18 || button.Height < 18) return;
+            using (var round = Rounded(new RectangleF(0, 0, button.Width, button.Height), 8))
+            {
+                var oldRegion = button.Region;
+                button.Region = new Region(round);
+                if (oldRegion != null) oldRegion.Dispose();
+            }
+        };
         button.Click += (sender, args) => click();
         return button;
     }
@@ -283,8 +303,9 @@ sealed class RailView : Form
         if (!schedule.Demo && now.Date != serviceDate)
         {
             serviceDate = now.Date;
-            today = schedule.Trips.Where(trip => schedule.Runs(trip, serviceDate)).ToList();
-            yesterday = schedule.Trips.Where(trip => trip.Calls.Last().Departure >= 86400 && schedule.Runs(trip, serviceDate.AddDays(-1))).ToList();
+            today = new ServiceWindow(schedule, serviceDate, serviceDate);
+            yesterday = new ServiceWindow(schedule, serviceDate.AddDays(-1), serviceDate);
+            indexedFeed = null;
         }
         var updated = new List<Train>();
         if (schedule.Demo)
@@ -297,8 +318,16 @@ sealed class RailView : Form
         }
         else
         {
-            foreach (var trip in today) AddTrain(updated, trip, now.TimeOfDay.TotalSeconds, query, now.Date, now.Date);
-            foreach (var trip in yesterday) AddTrain(updated, trip, now.TimeOfDay.TotalSeconds + 86400, query, now.Date.AddDays(-1), now.Date);
+            bool fresh = HasFreshRealtime;
+            if (fresh && indexedFeed != realtime)
+            {
+                today.Apply(realtime);
+                yesterday.Apply(realtime);
+                indexedFeed = realtime;
+            }
+            double current = now.TimeOfDay.TotalSeconds;
+            foreach (var trip in today.At(current, fresh)) AddTrain(updated, trip, current, query, now.Date, now.Date);
+            foreach (var trip in yesterday.At(current + 86400, fresh)) AddTrain(updated, trip, current + 86400, query, now.Date.AddDays(-1), now.Date);
         }
         var oldIds = trains.Select(train => train.Key);
         bool changed = !oldIds.SequenceEqual(updated.Select(train => train.Key));
@@ -337,9 +366,7 @@ sealed class RailView : Form
         if (update != null)
         {
             int nearest = FindNext(calls, seconds);
-            var upcoming = calls[nearest];
-            delay = update.DelayAt(upcoming, serviceDay, SwissTime);
-            if (!delay.HasValue && nearest > 0) delay = update.DelayAt(calls[nearest - 1], serviceDay, SwissTime);
+            delay = update.DelayThrough(calls, nearest, serviceDay, SwissTime);
             if (delay.HasValue) seconds -= delay.Value;
         }
         if (seconds < calls[0].Arrival || seconds >= calls[calls.Count - 1].Departure) return;
@@ -349,18 +376,31 @@ sealed class RailView : Form
         var previous = index == 0 ? next : calls[index - 1];
         double progress = next.Arrival <= seconds || index == 0 ? 1 :
             (seconds - previous.Departure) / Math.Max(1, next.Arrival - previous.Departure);
-        var headingStart = previous.Station;
-        var headingEnd = next.Station;
+        var from = previous.Station;
+        var to = next.Station;
         if (next.Arrival <= seconds && index + 1 < calls.Count)
         {
-            headingStart = next.Station;
-            headingEnd = calls[index + 1].Station;
+            from = next.Station;
+            to = calls[index + 1].Station;
+            progress = 0;
         }
-        output.Add(new Train { Trip = trip, Next = next, ServiceDate = serviceDay, Delay = delay,
-            HeadingX = headingEnd.X - headingStart.X, HeadingY = headingEnd.Y - headingStart.Y,
-            Remaining = Math.Max(0, (int)Math.Ceiling((next.Arrival - seconds) / 60)),
-            X = previous.Station.X + (next.Station.X - previous.Station.X) * progress,
-            Y = previous.Station.Y + (next.Station.Y - previous.Station.Y) * progress });
+        var location = new PointF((float)(from.X + (to.X - from.X) * progress), (float)(from.Y + (to.Y - from.Y) * progress));
+        var direction = new PointF((float)(to.X - from.X), (float)(to.Y - from.Y));
+        RailPath path = null;
+        if (from != to)
+        {
+            var candidate = network.Find(from, to);
+            PointF railLocation, tangent;
+            if (candidate.Sample(progress, out railLocation, out tangent))
+            {
+                path = candidate;
+                location = railLocation;
+                direction = tangent;
+            }
+        }
+        output.Add(new Train { Trip = trip, Next = next, ServiceDate = serviceDay, Delay = delay, Path = path, Progress = progress,
+            HeadingX = direction.X, HeadingY = direction.Y, X = location.X, Y = location.Y,
+            Remaining = Math.Max(0, (int)Math.Ceiling((next.Arrival - seconds) / 60)) });
     }
 
     static int FindNext(List<Call> calls, double seconds)
@@ -402,9 +442,23 @@ sealed class RailView : Form
         SetSource();
     }
 
+    async void PollAlerts(DateTime now)
+    {
+        if (schedule.Demo || now < nextAlertPoll) return;
+        string key = string.IsNullOrWhiteSpace(alertKey) ? realtimeKey : alertKey;
+        if (string.IsNullOrWhiteSpace(key)) return;
+        nextAlertPoll = now.AddSeconds(90);
+        try
+        {
+            var feed = await Realtime.FetchAlerts(key);
+            if (!IsDisposed && key == (string.IsNullOrWhiteSpace(alertKey) ? realtimeKey : alertKey)) alerts = feed;
+        }
+        catch { }
+    }
+
     void ConfigureRealtime()
     {
-        using (var dialog = new Form { Text = "Retards en direct", ClientSize = new Size(460, 161), StartPosition = FormStartPosition.CenterParent,
+        using (var dialog = new Form { Text = "Retards en direct", ClientSize = new Size(460, 217), StartPosition = FormStartPosition.CenterParent,
             FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, Font = Font })
         {
             var caption = new Label { Text = "Clé personnelle pour le service GTFS-RT suisse.\nElle reste en mémoire jusqu’à la fermeture de RailView.", AutoSize = true };
@@ -412,19 +466,52 @@ sealed class RailView : Form
             var key = new TextBox { UseSystemPasswordChar = true, Text = realtimeKey ?? "", AccessibleName = "Clé GTFS-RT" };
             key.SetBounds(16, 70, 428, 26);
             var accept = Button("Appliquer", () => { dialog.DialogResult = DialogResult.OK; });
-            accept.Location = new Point(16, 109);
+            var alertCaption = new Label { Text = "Clé Service Alerts, si différente (facultatif)", AutoSize = true };
+            alertCaption.Location = new Point(16, 105);
+            var alertEntry = new TextBox { UseSystemPasswordChar = true, Text = alertKey ?? "", AccessibleName = "Clé Service Alerts" };
+            alertEntry.SetBounds(16, 131, 428, 26);
+            accept.Location = new Point(16, 170);
             var help = Button("Obtenir une clé", () => Process.Start(new ProcessStartInfo("https://api-manager.opentransportdata.swiss/") { UseShellExecute = true }));
-            help.Location = new Point(125, 109);
-            dialog.Controls.AddRange(new Control[] { caption, key, accept, help });
+            help.Location = new Point(125, 170);
+            dialog.Controls.AddRange(new Control[] { caption, key, alertCaption, alertEntry, accept, help });
             dialog.AcceptButton = accept;
             ApplyTheme(dialog);
             if (dialog.ShowDialog(this) != DialogResult.OK) return;
             realtimeKey = key.Text.Trim();
+            alertKey = alertEntry.Text.Trim();
+            alerts = null;
+            nextAlertPoll = DateTime.MinValue;
             realtime = null;
             realtimeStatus = "";
             nextPoll = DateTime.MinValue;
             SetSource();
             PollRealtime(DateTime.UtcNow);
+            PollAlerts(DateTime.UtcNow);
+        }
+    }
+
+    Color DelayColor(int? delay)
+    {
+        if (!delay.HasValue) return dark ? Color.FromArgb(177, 194, 221) : Color.FromArgb(79, 102, 139);
+        if (delay.Value < 60) return dark ? Color.FromArgb(69, 201, 139) : Color.FromArgb(22, 136, 82);
+        if (delay.Value < 300) return dark ? Color.FromArgb(255, 220, 79) : Color.FromArgb(193, 147, 5);
+        if (delay.Value < 900) return dark ? Color.FromArgb(255, 158, 71) : Color.FromArgb(210, 102, 25);
+        return dark ? Color.FromArgb(255, 99, 118) : Color.FromArgb(195, 34, 54);
+    }
+
+    void DrawDelayLegend(Graphics graphics)
+    {
+        var entries = new[] { "À l’heure", "1–4 min", "5–14 min", "15+ min", "Sans prévision" };
+        var values = new int?[] { 0, 60, 300, 900, null };
+        int x = 16;
+        int xStart = x;
+        int y = map.Height - 56;
+        for (int i = 0; i < entries.Length; i++)
+        {
+            if (x + TextRenderer.MeasureText(entries[i], Font).Width + 16 > map.Width) { x = xStart; y -= 19; }
+            using (var fill = new SolidBrush(DelayColor(values[i]))) graphics.FillEllipse(fill, x, y + 4, 8, 8);
+            TextRenderer.DrawText(graphics, entries[i], Font, new Point(x + 9, y), Ink);
+            x += TextRenderer.MeasureText(entries[i], Font).Width + 17;
         }
     }
 
@@ -452,18 +539,27 @@ sealed class RailView : Form
             stops.Columns.Add("Prévision GTFS-RT", 135);
             var currentDay = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, SwissTime).Date;
             var update = HasFreshRealtime ? realtime.Find(train.Trip, train.ServiceDate, currentDay) : null;
-            foreach (var stop in train.Trip.Calls)
+            for (int index = 0; index < train.Trip.Calls.Count; index++)
             {
+                var stop = train.Trip.Calls[index];
                 var row = new ListViewItem(stop.Station.Name);
                 row.SubItems.Add(schedule.Demo ? "—" : train.ServiceDate.AddSeconds(stop.Arrival).ToString("HH:mm"));
                 row.SubItems.Add(schedule.Demo ? "—" : train.ServiceDate.AddSeconds(stop.Departure).ToString("HH:mm"));
-                int? delay = update == null ? null : update.DelayAt(stop, train.ServiceDate, SwissTime);
+                int? delay = update == null ? null : update.DelayThrough(train.Trip.Calls, index, train.ServiceDate, SwissTime);
                 row.SubItems.Add(delay.HasValue ? DelayText(delay) : "—");
                 stops.Items.Add(row);
             }
+            string[] notices = alerts == null || schedule.Demo ? new string[0] : alerts.For(train.Trip, train.ServiceDate, DateTime.UtcNow).Take(3).ToArray();
+            var explanation = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, BorderStyle = BorderStyle.None,
+                Dock = DockStyle.Bottom, Height = notices.Length == 0 ? 30 : 100, AccessibleName = "Alertes officielles",
+                Text = notices.Length > 0 ? string.Join(Environment.NewLine + Environment.NewLine, notices) :
+                    (train.Delay.GetValueOrDefault() >= 60 ? "Motif du retard indisponible." : ""),
+                Visible = notices.Length > 0 || train.Delay.GetValueOrDefault() >= 60 };
+            dialog.Controls.Add(stops);
+            dialog.Controls.Add(explanation);
             var reference = new Label { Text = schedule.Demo ? "Démonstration" : "Identifiant : " + train.Trip.Id, Dock = DockStyle.Bottom,
                 Height = 30, Padding = new Padding(12, 4, 0, 0), AutoEllipsis = true };
-            dialog.Controls.Add(stops);
+
             dialog.Controls.Add(reference);
             dialog.Controls.Add(title);
             ApplyTheme(dialog);
@@ -478,7 +574,8 @@ sealed class RailView : Form
         if (selected != null)
             detail.Text = (selected.Remaining == 0 ? "À quai · " : "Prochain arrêt · ") + selected.Next.Station.Name +
                 (selected.Remaining == 0 || schedule.Demo ? "" : " · " + selected.Remaining + " min") +
-                (schedule.Demo ? "" : Environment.NewLine + DelayText(selected.Delay));
+                (schedule.Demo ? "" : Environment.NewLine + DelayText(selected.Delay)) +
+                (selected.Path == null ? Environment.NewLine + "Tracé non associé" : "");
         else if (!schedule.Demo && (serviceDate < schedule.First || serviceDate > schedule.Last))
             detail.Text = "Cet horaire ne couvre pas la date d’aujourd’hui.";
         else
@@ -503,11 +600,29 @@ sealed class RailView : Form
 
     PointF TrainPoint(Train train)
     {
+        double angle;
+        return TrainPoint(train, out angle);
+    }
+
+    PointF TrainPoint(Train train, out double angle)
+    {
+        angle = Math.Atan2(-train.HeadingY * 1.46, train.HeadingX);
         Train previousTrain;
         if (!previousPositions.TryGetValue(train.Key, out previousTrain) ||
             Math.Abs(previousTrain.X - train.X) > .095 || Math.Abs(previousTrain.Y - train.Y) > .095)
             return map.Project(train.X, train.Y);
         double fraction = Math.Min(1, motion.Elapsed.TotalMilliseconds / 450.0);
+        if (train.Path != null)
+        {
+            PointF point, tangent;
+            if (train.Path == previousTrain.Path &&
+                train.Path.Sample(previousTrain.Progress + (train.Progress - previousTrain.Progress) * fraction, out point, out tangent))
+            {
+                angle = Math.Atan2(-tangent.Y * 1.46, tangent.X);
+                return map.Project(point.X, point.Y);
+            }
+            return map.Project(train.X, train.Y);
+        }
         return map.Project(previousTrain.X + (train.X - previousTrain.X) * fraction,
             previousTrain.Y + (train.Y - previousTrain.Y) * fraction);
     }
@@ -550,6 +665,19 @@ sealed class RailView : Form
         using (var ring = new Pen(Muted))
         {
             foreach (var city in Cities) DrawPlace(g, city, labels, names, ring, 4);
+            if (map.ZoomLevel >= 2.4)
+            {
+                using (var stationInk = new SolidBrush(dark ? Color.FromArgb(194, 218, 230) : Color.FromArgb(85, 123, 149)))
+                for (int i = Cities.Length; i < mapStations.Length; i++)
+                {
+                    var station = mapStations[i];
+                    var point = map.Project(station.X, station.Y);
+                    if (point.X < 0 || point.Y < 0 || point.X >= map.Width || point.Y >= map.Height - 57) continue;
+                    float radius = map.ZoomLevel >= 8 ? 2.2f : 1.5f;
+                    g.FillRectangle(stationInk, point.X - radius, point.Y - radius, radius * 2, radius * 2);
+                    if (map.ZoomLevel >= 4) DrawPlace(g, station, labels, names, ring, 2, false);
+                }
+            }
             int minPopulation = map.ZoomLevel < 1.8 ? 49000 : map.ZoomLevel < 3 ? 9000 : map.ZoomLevel < 6 ? 1900 :
                 map.ZoomLevel < 10 ? 900 : map.ZoomLevel < 16 ? 100 : 20;
             foreach (var city in geography.Places)
@@ -557,8 +685,6 @@ sealed class RailView : Form
                 if (city.Population < minPopulation) break;
                 DrawPlace(g, city, labels, names, ring, 2);
             }
-            if (map.ZoomLevel >= 4)
-                foreach (var station in mapStations.Skip(Cities.Length)) DrawPlace(g, station, labels, names, ring, 3);
         }
     }
 
@@ -576,7 +702,7 @@ sealed class RailView : Form
         return points.ToArray();
     }
 
-    void DrawPlace(Graphics g, Station city, List<Rectangle> labels, HashSet<string> names, Pen ring, int radius)
+    void DrawPlace(Graphics g, Station city, List<Rectangle> labels, HashSet<string> names, Pen ring, int radius, bool drawDot = true)
     {
         var p = map.Project(city.X, city.Y);
         if (p.X < 5 || p.Y < 4 || p.X > map.Width - 22 || p.Y > map.Height - 49 || names.Contains(city.Name)) return;
@@ -601,11 +727,13 @@ sealed class RailView : Form
         }
         g.DrawImageUnscaled(baseMap, 0, 0);
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        using (var marker = new SolidBrush(dark ? Color.FromArgb(255, 104, 135) : Accent))
+        using (var marker = new SolidBrush(DelayColor(null)))
         using (var outline = new Pen(dark ? Color.FromArgb(243, 227, 232) : Color.White, 1.25f) { LineJoin = LineJoin.Round })
         foreach (var train in trains.OrderBy(train => train.Key == selectedId))
         {
-            var p = TrainPoint(train);
+            double angle;
+            var p = TrainPoint(train, out angle);
+            if (p.X < -18 || p.X > map.Width + 18 || p.Y < -18 || p.Y > map.Height + 18) continue;
             bool active = train.Key == selectedId;
             float radius = active ? 11 : 7;
             if (active)
@@ -614,7 +742,7 @@ sealed class RailView : Form
                 float spread = 16 + (float)(3 * Math.Sin(animation.Elapsed.TotalSeconds * 5));
                 g.FillEllipse(halo, p.X - spread, p.Y - spread, spread * 2, spread * 2);
             }
-            double angle = Math.Atan2(-train.HeadingY * 1.46, train.HeadingX);
+
             float x = (float)Math.Cos(angle), y = (float)Math.Sin(angle);
             var arrow = new[] {
                 new PointF(p.X + x * radius, p.Y + y * radius),
@@ -622,11 +750,19 @@ sealed class RailView : Form
                 new PointF(p.X - x * radius * .35f, p.Y - y * radius * .35f),
                 new PointF(p.X - x * radius * .72f + y * radius * .63f, p.Y - y * radius * .72f - x * radius * .63f)
             };
-            g.FillPolygon(marker, arrow);
+            marker.Color = DelayColor(train.Delay);
+            if (train.Path != null) g.FillPolygon(marker, arrow);
+            else
+            {
+                using (var hollow = new SolidBrush(Surface)) g.FillPolygon(hollow, arrow);
+                outline.Color = marker.Color;
+            }
             g.DrawPolygon(outline, arrow);
+            outline.Color = dark ? Color.FromArgb(243, 227, 232) : Color.White;
 
         }
-        TextRenderer.DrawText(g, "Réseau OFT · Noms swisstopo · Molette : zoom · Glisser : déplacer", Font,
+        DrawDelayLegend(g);
+        TextRenderer.DrawText(g, "Réseau OFT · swisstopo · Estimations", Font,
             new Point(16, map.Height - 31), Muted);
     }
 
@@ -685,6 +821,19 @@ sealed class RailView : Form
     [STAThread]
     static void Main(string[] args)
     {
+        if (args.Length == 2 && args[0] == "--check-alert")
+        {
+            try
+            {
+                var alerts = Realtime.ParseAlerts(File.ReadAllBytes(args[1]));
+                var date = new DateTime(2026, 12, 3);
+                var notice = alerts.For(new Trip { Id = "example" }, date, DateTime.SpecifyKind(date, DateTimeKind.Utc)).Single();
+                if (!notice.Contains("Incident technique") || !notice.Contains("Panne de signalisation"))
+                    Environment.ExitCode = 2;
+            }
+            catch { Environment.ExitCode = 2; }
+            return;
+        }
         if (args.Length == 2 && args[0] == "--check-rt")
         {
             try
@@ -735,7 +884,7 @@ sealed class RailView : Form
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         string initialSchedule = args.Length == 1 ? args[0] : null;
-        bool packageCheck = args.Length == 1 && args[0] == "--check-package";
+        bool packageCheck = args.Length >= 1 && args[0] == "--check-package";
         if (args.Length == 0 || packageCheck)
         {
             var swissNow = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, SwissTime);
@@ -752,9 +901,18 @@ sealed class RailView : Form
         {
             var probe = new Timer { Interval = 300 };
             var deadline = DateTime.UtcNow.AddSeconds(45);
+            DateTime? loaded = null;
             window.Shown += (sender, eventArgs) => probe.Start();
             probe.Tick += (sender, eventArgs) => {
                 if (window.schedule.Demo && DateTime.UtcNow < deadline) return;
+                if (!window.schedule.Demo && args.Length == 2)
+                {
+                    if (!loaded.HasValue) loaded = DateTime.UtcNow;
+                    if ((DateTime.UtcNow - loaded.Value).TotalSeconds < 5) return;
+                    int matched = window.trains.Count(train => train.Path != null);
+                    File.WriteAllText(args[1], matched + "/" + window.trains.Count + " active trains on official tracks");
+                    if (window.trains.Count > 4 && matched == 0) Environment.ExitCode = 2;
+                }
                 probe.Stop();
                 var homeDate = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, SwissTime).Date;
                 if (window.schedule.Demo || !window.schedule.Trips.Any(trip => window.schedule.Runs(trip, homeDate)) ||

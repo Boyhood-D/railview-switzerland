@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -24,6 +25,21 @@ sealed class TripUpdate
 
     public int? DelayAt(Call call, DateTime date, TimeZoneInfo zone)
     {
+        return DelayAtStop(call, date, zone) ?? Delay;
+    }
+
+    public int? DelayThrough(List<Call> calls, int index, DateTime date, TimeZoneInfo zone)
+    {
+        for (int i = index; i >= 0; i--)
+        {
+            int? value = DelayAtStop(calls[i], date, zone);
+            if (value.HasValue) return value;
+        }
+        return Delay;
+    }
+
+    int? DelayAtStop(Call call, DateTime date, TimeZoneInfo zone)
+    {
         Prediction value;
         if (BySequence.TryGetValue(call.Order, out value) ||
             (call.Station != null && !string.IsNullOrEmpty(call.Station.Id) && ByStation.TryGetValue(call.Station.Id, out value)))
@@ -35,7 +51,7 @@ sealed class TripUpdate
                 return (int)(predicted - date.AddSeconds(call.Arrival)).TotalSeconds;
             }
         }
-        return Delay;
+        return null;
     }
 }
 
@@ -54,11 +70,21 @@ sealed class Realtime
 
     public static async Task<Realtime> Fetch(string token)
     {
+        return Parse(await Download(token, "gtfs-rt").ConfigureAwait(false));
+    }
+
+    public static async Task<ServiceAlerts> FetchAlerts(string token)
+    {
+        return ParseAlerts(await Download(token, "gtfs-sa").ConfigureAwait(false));
+    }
+
+    static async Task<byte[]> Download(string token, string endpoint)
+    {
         using (var handler = new HttpClientHandler { AllowAutoRedirect = true,
             AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate })
         using (var client = new HttpClient(handler))
         using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20)))
-        using (var request = new HttpRequestMessage(HttpMethod.Get, "https://api.opentransportdata.swiss/la/gtfs-rt"))
+        using (var request = new HttpRequestMessage(HttpMethod.Get, "https://api.opentransportdata.swiss/la/" + endpoint))
         {
             request.Headers.UserAgent.ParseAdd("RailView-Switzerland/0.2");
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
@@ -75,7 +101,7 @@ sealed class Realtime
                         if (content.Length + read > 64 * 1024 * 1024) throw new InvalidDataException("Flux GTFS-RT trop volumineux.");
                         content.Write(buffer, 0, read);
                     }
-                    return Parse(content.ToArray());
+                    return content.ToArray();
                 }
             }
         }
@@ -100,6 +126,86 @@ sealed class Realtime
         }
         if (feed.Timestamp == DateTime.MinValue) throw new InvalidDataException("Horodatage GTFS-RT manquant.");
         return feed;
+    }
+
+    public static ServiceAlerts ParseAlerts(byte[] data)
+    {
+        var catalog = new ServiceAlerts();
+        foreach (var field in new Wire(data).Fields())
+        {
+            if (field.Child == null) continue;
+            if (field.Number == 1)
+            {
+                foreach (var header in field.Child.Fields())
+                    if (header.Number == 3) catalog.Timestamp = DateTimeOffset.FromUnixTimeSeconds((long)header.Value).UtcDateTime;
+            }
+            if (field.Number != 2) continue;
+            foreach (var entity in field.Child.Fields())
+            {
+                if (entity.Number != 5 || entity.Child == null) continue;
+                var alert = new ServiceAlert();
+                foreach (var value in entity.Child.Fields())
+                {
+                    if (value.Number == 1 && value.Child != null)
+                    {
+                        long start = 0, end = long.MaxValue;
+                        foreach (var period in value.Child.Fields())
+                        {
+                            if (period.Number == 1) start = (long)period.Value;
+                            if (period.Number == 2) end = (long)period.Value;
+                        }
+                        alert.Periods.Add(Tuple.Create(start, end));
+                    }
+                    if (value.Number == 5 && value.Child != null) alert.Targets.Add(ReadTarget(value.Child));
+                    if (value.Number == 6) alert.Cause = (int)value.Value;
+                    if (value.Number == 10 && value.Child != null) alert.Title = Translate(value.Child);
+                    if (value.Number == 11 && value.Child != null) alert.Description = Translate(value.Child);
+                }
+                if (alert.Targets.Count > 0 && (alert.Cause > 2 || !string.IsNullOrWhiteSpace(alert.Title) ||
+                    !string.IsNullOrWhiteSpace(alert.Description))) catalog.Items.Add(alert);
+            }
+        }
+        return catalog;
+    }
+
+    static AlertTarget ReadTarget(Wire message)
+    {
+        var target = new AlertTarget();
+        foreach (var field in message.Fields())
+        {
+            if (field.Number == 1) target.Agency = field.Text;
+            if (field.Number == 2) target.Route = field.Text;
+            if (field.Number == 5) target.Stop = field.Text;
+            if (field.Number == 6) target.Direction = (int)field.Value;
+            if (field.Number != 4 || field.Child == null) continue;
+            foreach (var trip in field.Child.Fields())
+            {
+                if (trip.Number == 1) target.Trip = trip.Text;
+                if (trip.Number == 3) target.Date = trip.Text;
+                if (trip.Number == 5 && string.IsNullOrEmpty(target.Route)) target.Route = trip.Text;
+                if (trip.Number == 8) target.OriginalTrip = trip.Text;
+            }
+        }
+        return target;
+    }
+
+    static string Translate(Wire message)
+    {
+        string fallback = "";
+        foreach (var field in message.Fields())
+        {
+            if (field.Number != 1 || field.Child == null) continue;
+            string text = "", language = "";
+            foreach (var value in field.Child.Fields())
+            {
+                if (value.Number == 1) text = value.Text;
+                if (value.Number == 2) language = value.Text;
+            }
+            if (string.IsNullOrWhiteSpace(text)) continue;
+            if (language.StartsWith("fr", StringComparison.OrdinalIgnoreCase)) return text.Trim();
+            if (fallback.Length == 0) fallback = text.Trim();
+        }
+        return fallback;
     }
 
     void ReadTrip(Wire message)
@@ -216,6 +322,62 @@ sealed class Realtime
                 }
                 else throw new InvalidDataException("Type GTFS-RT invalide.");
             }
+        }
+    }
+}
+
+sealed class AlertTarget
+{
+    public string Agency, Route, Stop, Trip, Date, OriginalTrip;
+    public int? Direction;
+
+    public bool IsTripSpecific { get { return !string.IsNullOrEmpty(Trip) || !string.IsNullOrEmpty(OriginalTrip); } }
+
+    public bool Matches(Trip trip, DateTime date)
+    {
+        if (!IsTripSpecific && string.IsNullOrEmpty(Route)) return false;
+        if (IsTripSpecific && Trip != trip.Id && OriginalTrip != trip.Id) return false;
+        if (!string.IsNullOrEmpty(Route) && Route != trip.RouteId) return false;
+        if (!string.IsNullOrEmpty(Agency) && Agency != trip.AgencyId) return false;
+        if (Direction.HasValue && Direction.Value != trip.Direction) return false;
+        if (!string.IsNullOrEmpty(Date) && Date != date.ToString("yyyyMMdd", CultureInfo.InvariantCulture)) return false;
+        if (!string.IsNullOrEmpty(Stop) && !trip.Calls.Any(call => {
+            var id = call.Station.Id;
+            return id == Stop || (id != null && id.StartsWith(Stop + ":", StringComparison.Ordinal));
+        })) return false;
+        return true;
+    }
+}
+
+sealed class ServiceAlert
+{
+    static readonly string[] Causes = { "", "", "", "Incident technique", "Grève", "Manifestation",
+        "Accident", "Jour férié", "Météo", "Maintenance", "Travaux", "Décision de police", "Urgence médicale" };
+    public readonly List<AlertTarget> Targets = new List<AlertTarget>();
+    public readonly List<Tuple<long, long>> Periods = new List<Tuple<long, long>>();
+    public string Title, Description;
+    public int Cause;
+    public string Reason { get { return Cause >= 0 && Cause < Causes.Length ? Causes[Cause] : ""; } }
+}
+
+sealed class ServiceAlerts
+{
+    public DateTime Timestamp;
+    public readonly List<ServiceAlert> Items = new List<ServiceAlert>();
+
+    public IEnumerable<string> For(Trip trip, DateTime date, DateTime utc)
+    {
+        if (Timestamp != DateTime.MinValue && Math.Abs((utc - Timestamp).TotalMinutes) > 10) yield break;
+        long now = new DateTimeOffset(utc).ToUnixTimeSeconds();
+        foreach (var alert in Items)
+        {
+            if (alert.Periods.Count > 0 && !alert.Periods.Any(period => period.Item1 <= now && now <= period.Item2)) continue;
+            var targets = alert.Targets.Where(target => target.Matches(trip, date)).ToArray();
+            if (targets.Length == 0) continue;
+            string type = targets.Any(target => target.IsTripSpecific) ? "Alerte liée à ce train" : "Alerte liée à la ligne";
+            var pieces = new[] { type, alert.Reason, alert.Title, alert.Description }
+                .Where(text => !string.IsNullOrWhiteSpace(text)).Distinct();
+            yield return string.Join(Environment.NewLine, pieces);
         }
     }
 }

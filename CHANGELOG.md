@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1
+
+- Show directional arrows following matched FOT rail paths and mark unmatched estimates with hollow arrows.
+- Colour arrows by delay and display official train or line alerts where available.
+- Show progressively more station detail when zooming in and index the active timetable by time window.
+
 ## 0.2.0
 
 - Introduced a portable native Windows app with French navigation, light and dark themes, a simplified train icon and an animated launch.

@@ -19,7 +19,8 @@ sealed class Call
 }
 sealed class Trip
 {
-    public string Line, Id, Service;
+    public string Line, Id, Service, RouteId, AgencyId;
+    public int Direction = -1;
     public List<Call> Calls = new List<Call>();
 }
 sealed class Schedule
@@ -130,7 +131,7 @@ sealed class Schedule
         var index = stations.Select((station, position) => new { station, position }).ToDictionary(item => item.station, item => item.position);
         using (var writer = new BinaryWriter(new GZipStream(File.Create(path), CompressionLevel.Optimal)))
         {
-            writer.Write("RailView.1");
+            writer.Write("RailView.2");
             writer.Write(First.Ticks);
             writer.Write(Last.Ticks);
             writer.Write(Calendar.Count);
@@ -157,6 +158,9 @@ sealed class Schedule
                 writer.Write(trip.Id);
                 writer.Write(trip.Line);
                 writer.Write(trip.Service);
+                writer.Write(trip.RouteId ?? "");
+                writer.Write(trip.AgencyId ?? "");
+                writer.Write(trip.Direction);
                 writer.Write(trip.Calls.Count);
                 foreach (var call in trip.Calls)
                 {
@@ -174,7 +178,8 @@ sealed class Schedule
         var data = new Schedule();
         using (var reader = new BinaryReader(new GZipStream(File.OpenRead(path), CompressionMode.Decompress)))
         {
-            if (reader.ReadString() != "RailView.1") throw new InvalidDataException("Archive RailView incompatible.");
+            var format = reader.ReadString();
+            if (format != "RailView.1" && format != "RailView.2") throw new InvalidDataException("Archive RailView incompatible.");
             data.First = new DateTime(reader.ReadInt64());
             data.Last = new DateTime(reader.ReadInt64());
             int calendarCount = reader.ReadInt32();
@@ -196,6 +201,12 @@ sealed class Schedule
             for (int i = 0; i < tripCount; i++)
             {
                 var trip = new Trip { Id = reader.ReadString(), Line = reader.ReadString(), Service = reader.ReadString() };
+                if (format == "RailView.2")
+                {
+                    trip.RouteId = reader.ReadString();
+                    trip.AgencyId = reader.ReadString();
+                    trip.Direction = reader.ReadInt32();
+                }
                 int callCount = reader.ReadInt32();
                 for (int j = 0; j < callCount; j++)
                     trip.Calls.Add(new Call { Station = stations[reader.ReadInt32()], Arrival = reader.ReadInt32(),
@@ -211,7 +222,7 @@ sealed class Schedule
         if (string.Equals(Path.GetExtension(path), ".rail", StringComparison.OrdinalIgnoreCase)) return LoadSnapshot(path);
         var result = new Schedule();
         var stations = new Dictionary<string, Station>();
-        var routes = new Dictionary<string, string>();
+        var routes = new Dictionary<string, Tuple<string, string>>();
         var trips = new Dictionary<string, Trip>();
         using (var zip = ZipFile.OpenRead(path))
         {
@@ -219,13 +230,17 @@ sealed class Schedule
                 int type;
                 if (!int.TryParse(row("route_type"), out type) || (type != 2 && (type < 100 || type > 117))) return;
                 var line = row("route_short_name");
-                routes[row("route_id")] = line.Length > 0 ? line : row("route_long_name");
+                routes[row("route_id")] = Tuple.Create(line.Length > 0 ? line : row("route_long_name"), row("agency_id"));
             });
             Read(zip, "trips.txt", true, row => {
-                string line;
-                if (!routes.TryGetValue(row("route_id"), out line)) return;
+                Tuple<string, string> route;
+                var routeId = row("route_id");
+                if (!routes.TryGetValue(routeId, out route)) return;
                 var id = row("trip_id");
-                trips[id] = new Trip { Id = id, Line = line, Service = row("service_id") };
+                int direction;
+                if (!int.TryParse(row("direction_id"), out direction)) direction = -1;
+                trips[id] = new Trip { Id = id, Line = route.Item1, Service = row("service_id"),
+                    RouteId = routeId, AgencyId = route.Item2, Direction = direction };
             });
             Read(zip, "stops.txt", true, row => {
                 double x, y;
@@ -256,5 +271,55 @@ sealed class Schedule
         if (result.Trips.Count == 0 || result.First > result.Last)
             throw new InvalidDataException("Aucun horaire ferroviaire exploitable dans cette archive.");
         return result;
+    }
+}
+
+sealed class ServiceWindow
+{
+    const int Interval = 900;
+    readonly Dictionary<int, List<Trip>> buckets = new Dictionary<int, List<Trip>>();
+    readonly List<Trip> adjusted = new List<Trip>();
+    readonly List<Trip> active;
+    readonly DateTime date, currentDay;
+
+    public ServiceWindow(Schedule schedule, DateTime date, DateTime currentDay)
+    {
+        this.date = date;
+        this.currentDay = currentDay;
+        active = schedule.Trips.Where(trip => schedule.Runs(trip, date)).ToList();
+        foreach (var trip in active)
+        {
+            int start = trip.Calls[0].Arrival / Interval;
+            int end = trip.Calls[trip.Calls.Count - 1].Departure / Interval;
+            for (int time = start; time <= end; time++)
+            {
+                List<Trip> bucket;
+                if (!buckets.TryGetValue(time, out bucket)) buckets.Add(time, bucket = new List<Trip>());
+                bucket.Add(trip);
+            }
+        }
+    }
+
+    public void Apply(Realtime feed)
+    {
+        adjusted.Clear();
+        if (feed == null) return;
+        foreach (var trip in active)
+            if (feed.Find(trip, date, currentDay) != null) adjusted.Add(trip);
+    }
+
+    public IEnumerable<Trip> At(double seconds, bool haveUpdates)
+    {
+        int bucket = (int)seconds / Interval;
+        List<Trip> scheduled;
+        if (buckets.TryGetValue(bucket, out scheduled))
+            foreach (var trip in scheduled) yield return trip;
+        if (!haveUpdates) yield break;
+        foreach (var trip in adjusted)
+        {
+            if (trip.Calls[0].Arrival / Interval <= bucket &&
+                trip.Calls[trip.Calls.Count - 1].Departure / Interval >= bucket) continue;
+            yield return trip;
+        }
     }
 }

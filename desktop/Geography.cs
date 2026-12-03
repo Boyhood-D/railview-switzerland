@@ -9,6 +9,8 @@ using System.Reflection;
 sealed class Track
 {
     public PointF[] Points;
+    public string StartNode, EndNode;
+    public int StartNumber, EndNumber;
     public float West, East, South, North;
 }
 sealed class Geography
@@ -42,7 +44,14 @@ sealed class Geography
                         track.North = Math.Max(track.North, p.Y);
                     }
                     if (fields[0] == "B") data.Boundaries.Add(track.Points);
-                    else data.Tracks.Add(track);
+                    else
+                    {
+                        track.StartNode = fields[2];
+                        track.EndNode = fields[3];
+                        track.StartNumber = int.Parse(fields[4]);
+                        track.EndNumber = int.Parse(fields[5]);
+                        data.Tracks.Add(track);
+                    }
                 }
             }
         }
