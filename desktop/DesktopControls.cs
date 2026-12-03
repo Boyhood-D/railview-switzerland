@@ -4,7 +4,7 @@ using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 using System.Runtime.InteropServices;
 
-enum DesktopGlyph { Search, Clear, Center, Theme, Settings, Chevron, Close }
+enum DesktopGlyph { Search, Clear, Center, Theme, Settings, Chevron, Close, Plus, Minus }
 
 static class DesktopArt
 {
@@ -52,6 +52,11 @@ static class DesktopArt
                     break;
                 case DesktopGlyph.Chevron:
                     g.DrawLines(stroke, new[] { new PointF(-4, -2), new PointF(0, 2), new PointF(4, -2) });
+                    break;
+                case DesktopGlyph.Plus:
+                case DesktopGlyph.Minus:
+                    g.DrawLine(stroke, -5, 0, 5, 0);
+                    if (glyph == DesktopGlyph.Plus) g.DrawLine(stroke, 0, -5, 0, 5);
                     break;
                 case DesktopGlyph.Center:
                     g.DrawEllipse(stroke, -6, -6, 12, 12);

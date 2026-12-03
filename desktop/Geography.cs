@@ -18,6 +18,74 @@ sealed class Geography
     public readonly List<PointF[]> Boundaries = new List<PointF[]>();
     public readonly List<Track> Tracks = new List<Track>();
     public readonly List<Station> Places = new List<Station>();
+    const int BoundaryPrecision = 200;
+    const int PlacePrecision = 10;
+    readonly Dictionary<int, List<Tuple<PointF, PointF>>> borderBands = new Dictionary<int, List<Tuple<PointF, PointF>>>();
+    readonly Dictionary<int, List<Station>> placesByCell = new Dictionary<int, List<Station>>();
+
+    public bool Contains(double longitude, double latitude)
+    {
+        if (longitude < 5.9 || longitude > 10.6 || latitude < 45.7 || latitude > 48) return false;
+        List<Tuple<PointF, PointF>> candidates;
+        if (!borderBands.TryGetValue((int)Math.Floor(latitude * BoundaryPrecision), out candidates)) return false;
+        bool inside = false;
+        foreach (var segment in candidates)
+        {
+            var a = segment.Item1;
+            var b = segment.Item2;
+            if ((a.Y > latitude) == (b.Y > latitude)) continue;
+            if (longitude < a.X + (b.X - a.X) * (latitude - a.Y) / (b.Y - a.Y)) inside = !inside;
+        }
+        return inside;
+    }
+
+    public IEnumerable<Station> VisiblePlaces(double west, double south, double east, double north, int minimumPopulation)
+    {
+        int minX = Math.Max(45, (int)Math.Floor(west * PlacePrecision));
+        int maxX = Math.Min(125, (int)Math.Floor(east * PlacePrecision));
+        int minY = Math.Max(440, (int)Math.Floor(south * PlacePrecision));
+        int maxY = Math.Min(495, (int)Math.Floor(north * PlacePrecision));
+        for (int x = minX; x <= maxX; x++)
+        for (int y = minY; y <= maxY; y++)
+        {
+            List<Station> cell;
+            if (!placesByCell.TryGetValue(x * 1000 + y, out cell)) continue;
+            foreach (var place in cell)
+            {
+                if (place.Population < minimumPopulation) break;
+                if (place.X >= west && place.X <= east && place.Y >= south && place.Y <= north) yield return place;
+            }
+        }
+    }
+
+    void Index()
+    {
+        foreach (var ring in Boundaries)
+        for (int i = 0; i < ring.Length; i++)
+        {
+            var a = ring[i];
+            var b = ring[(i + 1) % ring.Length];
+            if (a.Y == b.Y) continue;
+            var segment = Tuple.Create(a, b);
+            int first = (int)Math.Floor((double)Math.Min(a.Y, b.Y) * BoundaryPrecision);
+            int last = (int)Math.Floor((double)Math.Max(a.Y, b.Y) * BoundaryPrecision);
+            for (int band = first; band <= last; band++)
+            {
+                List<Tuple<PointF, PointF>> edges;
+                if (!borderBands.TryGetValue(band, out edges))
+                    borderBands.Add(band, edges = new List<Tuple<PointF, PointF>>());
+                edges.Add(segment);
+            }
+        }
+        foreach (var place in Places)
+        {
+            int cell = (int)Math.Floor(place.X * PlacePrecision) * 1000 + (int)Math.Floor(place.Y * PlacePrecision);
+            List<Station> names;
+            if (!placesByCell.TryGetValue(cell, out names)) placesByCell.Add(cell, names = new List<Station>());
+            names.Add(place);
+        }
+    }
+
     public static Geography Load()
     {
         var data = new Geography();
@@ -55,6 +123,7 @@ sealed class Geography
                 }
             }
         }
+        data.Index();
         return data;
     }
     static double Coord(string value) { return int.Parse(value, CultureInfo.InvariantCulture) / 1000000.0; }

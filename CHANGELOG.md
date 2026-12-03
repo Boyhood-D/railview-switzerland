@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.4
+
+- Display only estimated train positions within Switzerland.
+- Recalculate positions every three seconds and improve the visibility of delay colours in both themes.
+- Add more populated-place names, deeper zoom and on-map zoom controls.
+- Poll the official forecast source every 35 seconds by default.
+
 ## 0.2.3
 
 - Redesigned the toolbar and search field, with keyboard shortcuts and drawing that follows both themes.

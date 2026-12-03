@@ -7,7 +7,7 @@ sealed class Preferences
 {
     public bool Dark, ReduceMotion;
     public bool Stations = true, Places = true, Tracks = true, ClickDetails = true, Keep;
-    public int MarkerSize = 1, UpdateSeconds = 45;
+    public int MarkerSize = 1, UpdateSeconds = 35;
 
     static string Location { get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "RailView.settings"); } }
 
@@ -31,7 +31,9 @@ sealed class Preferences
             settings.Tracks = Read(values, "Tracks", settings.Tracks);
             settings.ClickDetails = Read(values, "ClickDetails", settings.ClickDetails);
             settings.MarkerSize = Read(values, "MarkerSize", settings.MarkerSize, 0, 2);
-            settings.UpdateSeconds = Read(values, "UpdateSeconds", settings.UpdateSeconds, 45, 90);
+            settings.UpdateSeconds = Read(values, "UpdateSeconds", settings.UpdateSeconds, 35, 90);
+            if (settings.UpdateSeconds != 35 && settings.UpdateSeconds != 45 && settings.UpdateSeconds != 60 && settings.UpdateSeconds != 90)
+                settings.UpdateSeconds = 35;
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }

@@ -11,8 +11,8 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("RailView Switzerland")]
 [assembly: System.Reflection.AssemblyProduct("RailView Switzerland")]
-[assembly: System.Reflection.AssemblyVersion("0.2.3.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.2.3.0")]
+[assembly: System.Reflection.AssemblyVersion("0.2.4.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.2.4.0")]
 
 sealed class Train
 {
@@ -28,6 +28,9 @@ sealed class Train
 }
 sealed class RailView : Form
 {
+    const int PositionRefreshMilliseconds = 3000;
+    static readonly int[] FeedIntervals = { 35, 45, 60, 90 };
+    static readonly int?[] DemoDelays = { 0, 180, 540, 1080, null };
     static Color Ink = Color.FromArgb(27, 39, 49);
     static Color Muted = Color.FromArgb(82, 102, 116);
     static readonly Color Accent = Color.FromArgb(190, 32, 66);
@@ -182,6 +185,12 @@ sealed class RailView : Form
         sidebar.Controls.Add(details, 0, 4);
 
         map.Dock = DockStyle.Fill;
+        var zoomButtons = new FlowLayoutPanel { Name = "MapZoom", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, FlowDirection = FlowDirection.TopDown, WrapContents = false,
+            BackColor = Surface, Padding = Padding.Empty, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+        zoomButtons.Controls.Add(IconButton("Zoom avant", DesktopGlyph.Plus, () => map.ZoomAtCenter(true)));
+        zoomButtons.Controls.Add(IconButton("Zoom arrière", DesktopGlyph.Minus, () => map.ZoomAtCenter(false)));
+        map.Controls.Add(zoomButtons);
+        map.Resize += (sender, args) => zoomButtons.Location = new Point(Math.Max(0, map.ClientSize.Width - zoomButtons.Width - 15), 14);
         map.AccessibleName = "Carte ferroviaire de la Suisse";
         map.PaintScene = DrawMap;
         map.Pick = point => {
@@ -215,7 +224,7 @@ sealed class RailView : Form
                 else splash.Invalidate();
             }
             var now = DateTime.UtcNow;
-            bool refreshed = (now - lastTick).TotalMilliseconds >= 450;
+            bool refreshed = (now - lastTick).TotalMilliseconds >= PositionRefreshMilliseconds;
             if (refreshed)
             {
                 lastTick = now;
@@ -258,7 +267,7 @@ sealed class RailView : Form
 
     void ApplyTheme(Control control)
     {
-        control.BackColor = control is Button || control is TextBox || control == detail ? ControlSurface : Surface;
+        control.BackColor = control is Button || control is TextBox || control == detail ? ControlSurface : control.Name == "MapZoom" ? Water : Surface;
         control.ForeColor = control == source || control == detail ? Muted : Ink;
         foreach (Control child in control.Controls) ApplyTheme(child);
     }
@@ -385,7 +394,7 @@ sealed class RailView : Form
             for (int i = 0; i < schedule.Trips.Count; i++)
             {
                 var trip = schedule.Trips[i];
-                AddTrain(updated, trip, (animation.Elapsed.TotalSeconds * 1.3 + i * 37) % trip.Calls.Last().Arrival, query, now.Date, now.Date);
+                AddTrain(updated, trip, (animation.Elapsed.TotalSeconds * 1.3 + i * 37) % trip.Calls.Last().Arrival, query, now.Date, now.Date, DemoDelays[i % DemoDelays.Length]);
             }
         }
         else
@@ -428,7 +437,7 @@ sealed class RailView : Form
         return CultureInfo.GetCultureInfo("fr-CH").CompareInfo.IndexOf(value, query, CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace) >= 0;
     }
 
-    void AddTrain(List<Train> output, Trip trip, double seconds, string[] query, DateTime serviceDay, DateTime currentDay)
+    void AddTrain(List<Train> output, Trip trip, double seconds, string[] query, DateTime serviceDay, DateTime currentDay, int? demoDelay = null)
     {
         var calls = trip.Calls;
 
@@ -471,7 +480,8 @@ sealed class RailView : Form
                 direction = tangent;
             }
         }
-        output.Add(new Train { Trip = trip, Next = next, ServiceDate = serviceDay, Delay = delay, Path = path, Progress = progress,
+        if (!geography.Contains(location.X, location.Y)) return;
+        output.Add(new Train { Trip = trip, Next = next, ServiceDate = serviceDay, Delay = schedule.Demo ? demoDelay : delay, Path = path, Progress = progress,
             HeadingX = direction.X, HeadingY = direction.Y, X = location.X, Y = location.Y,
             Remaining = Math.Max(0, (int)Math.Ceiling((next.Arrival - seconds) / 60)) });
     }
@@ -504,7 +514,7 @@ sealed class RailView : Form
             if (IsDisposed || requestedKey != realtimeKey) return;
             realtime = feed;
             realtimeStatus = HasFreshRealtime ? "GTFS-RT · " +
-                TimeZoneInfo.ConvertTimeFromUtc(feed.Timestamp, SwissTime).ToString("HH:mm") + " · positions estimées" :
+                TimeZoneInfo.ConvertTimeFromUtc(feed.Timestamp, SwissTime).ToString("HH:mm:ss") + " · positions estimées" :
                 "GTFS-RT ancien · horaire utilisé";
         }
         catch
@@ -572,7 +582,7 @@ sealed class RailView : Form
                         TextRenderer.DrawText(args.Graphics, picker.Items[args.Index].ToString(), Font, textBox, Ink,
                             TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
                     }
-                    if ((args.State & DrawItemState.Focus) != 0) args.DrawFocusRectangle();
+        if ((args.State & DrawItemState.Focus) != 0) args.DrawFocusRectangle();
                 };
                 picker.Items.AddRange(options);
                 picker.SelectedIndex = selected;
@@ -599,8 +609,8 @@ sealed class RailView : Form
             var clickChoice = toggle(mapGroup, "Ouvrir la fiche au premier clic", preferences.ClickDetails, 273);
 
             label(dataGroup, "Mises à jour officielles", 11, sectionFont);
-            var refreshChoice = choices(dataGroup, "Actualisation des prévisions", new[] { "45 secondes", "60 secondes", "90 secondes" },
-                preferences.UpdateSeconds == 90 ? 2 : preferences.UpdateSeconds == 60 ? 1 : 0, 43);
+            var refreshChoice = choices(dataGroup, "Actualisation des prévisions",
+                FeedIntervals.Select(seconds => seconds + " secondes").ToArray(), Array.IndexOf(FeedIntervals, preferences.UpdateSeconds), 43);
             var key = password(dataGroup, "Clé GTFS-RT", realtimeKey, 101);
             var alertEntry = password(dataGroup, "Clé Service Alerts si différente", alertKey, 156);
             var formationEntry = password(dataGroup, "Clé Composition (facultatif)", formationKey, 211);
@@ -643,7 +653,7 @@ sealed class RailView : Form
             preferences.Tracks = trackChoice.Checked;
             preferences.ReduceMotion = animationsChoice.Checked;
             preferences.ClickDetails = clickChoice.Checked;
-            preferences.UpdateSeconds = new[] { 45, 60, 90 }[refreshChoice.SelectedIndex];
+            preferences.UpdateSeconds = FeedIntervals[refreshChoice.SelectedIndex];
             preferences.Keep = save.Checked;
             ApplyPreferences();
             SavePreferences(false);
@@ -718,7 +728,7 @@ sealed class RailView : Form
                 var notices = alerts == null || schedule.Demo ? new string[0] :
                     alerts.For(original.Trip, original.ServiceDate, DateTime.UtcNow).Take(3).ToArray();
                 int? delay = current == null ? null : current.Delay;
-                string statusText = schedule.Demo ? "Démonstration" : DelayText(delay);
+                string statusText = schedule.Demo ? "Démonstration · " + DelayText(delay) : DelayText(delay);
                 if (prediction != null && prediction.Cancelled) statusText = "Train supprimé selon le flux officiel";
                 else if (current == null) statusText = "Trajet terminé ou indisponible";
                 if (notices.Length == 0 && delay.GetValueOrDefault() >= 60)
@@ -767,9 +777,11 @@ sealed class RailView : Form
         bool selected = (args.State & DrawItemState.Selected) != 0;
         using (var fill = new SolidBrush(selected ? (dark ? Color.FromArgb(73, 37, 54) : Color.FromArgb(248, 227, 233)) : Surface))
             args.Graphics.FillRectangle(fill, rect);
-        TextRenderer.DrawText(args.Graphics, train.Trip.Line, Font, new Rectangle(rect.X + 9, rect.Y + 4, rect.Width - 17, 22), dark ? Color.FromArgb(255, 134, 159) : Accent, TextFormatFlags.EndEllipsis);
+        TextRenderer.DrawText(args.Graphics, train.Trip.Line, Font, new Rectangle(rect.X + 9, rect.Y + 4, rect.Width - 31, 22), dark ? Color.FromArgb(255, 134, 159) : Accent, TextFormatFlags.EndEllipsis);
         TextRenderer.DrawText(args.Graphics, train.Trip.Calls[0].Station.Name + " → " + train.Trip.Calls.Last().Station.Name, Font,
             new Rectangle(rect.X + 9, rect.Y + 27, rect.Width - 17, 22), Ink, TextFormatFlags.EndEllipsis);
+        using (var badge = new SolidBrush(DelayColor(train.Delay)))
+            args.Graphics.FillEllipse(badge, rect.Right - 18, rect.Y + 10, 7, 7);
         if ((args.State & DrawItemState.Focus) != 0) args.DrawFocusRectangle();
     }
 
@@ -788,7 +800,7 @@ sealed class RailView : Form
         if (!previousPositions.TryGetValue(train.Key, out previousTrain) ||
             Math.Abs(previousTrain.X - train.X) > .095 || Math.Abs(previousTrain.Y - train.Y) > .095)
             return map.Project(train.X, train.Y);
-        double fraction = preferences.ReduceMotion ? 1 : Math.Min(1, motion.Elapsed.TotalMilliseconds / 450.0);
+        double fraction = preferences.ReduceMotion ? 1 : Math.Min(1, motion.Elapsed.TotalMilliseconds / PositionRefreshMilliseconds);
         if (train.Path != null)
         {
             PointF point, tangent;
@@ -796,12 +808,13 @@ sealed class RailView : Form
                 train.Path.Sample(previousTrain.Progress + (train.Progress - previousTrain.Progress) * fraction, out point, out tangent))
             {
                 angle = Math.Atan2(-tangent.Y * 1.46, tangent.X);
-                return map.Project(point.X, point.Y);
+                return geography.Contains(point.X, point.Y) ? map.Project(point.X, point.Y) : map.Project(train.X, train.Y);
             }
             return map.Project(train.X, train.Y);
         }
-        return map.Project(previousTrain.X + (train.X - previousTrain.X) * fraction,
-            previousTrain.Y + (train.Y - previousTrain.Y) * fraction);
+        double x = previousTrain.X + (train.X - previousTrain.X) * fraction;
+        double y = previousTrain.Y + (train.Y - previousTrain.Y) * fraction;
+        return geography.Contains(x, y) ? map.Project(x, y) : map.Project(train.X, train.Y);
     }
 
     void DrawBase(Graphics g)
@@ -856,13 +869,14 @@ sealed class RailView : Form
                     if (map.ZoomLevel >= 4) DrawPlace(g, station, labels, names, ring, 2, false);
                 }
             }
-            int minPopulation = map.ZoomLevel < 1.8 ? 49000 : map.ZoomLevel < 3 ? 9000 : map.ZoomLevel < 6 ? 1900 :
-                map.ZoomLevel < 10 ? 900 : map.ZoomLevel < 16 ? 100 : 20;
-            if (preferences.Places) foreach (var city in geography.Places)
-            {
-                if (city.Population < minPopulation) break;
-                DrawPlace(g, city, labels, names, ring, 2);
-            }
+            int minPopulation = map.ZoomLevel < 1.8 ? 35000 : map.ZoomLevel < 3 ? 5000 : map.ZoomLevel < 6 ? 900 :
+                map.ZoomLevel < 12 ? 100 : map.ZoomLevel < 24 ? 20 : map.ZoomLevel < 42 ? 5 : 1;
+            var top = map.Unproject(0, 0);
+            var bottom = map.Unproject(map.Width, map.Height);
+            if (preferences.Places)
+            foreach (var city in geography.VisiblePlaces(top.X, bottom.Y, bottom.X, top.Y, minPopulation)
+                .OrderByDescending(place => place.Population))
+                DrawPlace(g, city, labels, names, ring, city.Population >= 100 ? 2 : 1);
         }
     }
 
@@ -888,8 +902,11 @@ sealed class RailView : Form
         if (bounds.Right > map.Width - 4 || labels.Any(label => label.IntersectsWith(bounds))) return;
         labels.Add(bounds);
         names.Add(city.Name);
-        g.FillEllipse(Brushes.White, p.X - radius, p.Y - radius, radius * 2, radius * 2);
-        g.DrawEllipse(ring, p.X - radius, p.Y - radius, radius * 2, radius * 2);
+        if (drawDot)
+        {
+            g.FillEllipse(Brushes.White, p.X - radius, p.Y - radius, radius * 2, radius * 2);
+            g.DrawEllipse(ring, p.X - radius, p.Y - radius, radius * 2, radius * 2);
+        }
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
         using (var textBrush = new SolidBrush(Ink)) g.DrawString(city.Name, Font, textBrush, bounds.Location);
     }
@@ -935,8 +952,10 @@ sealed class RailView : Form
             {
                 using (var hollow = new SolidBrush(Surface)) g.FillPolygon(hollow, arrow);
                 outline.Color = marker.Color;
+                outline.Width = train.Delay.HasValue ? 2.4f : 1.45f;
             }
             g.DrawPolygon(outline, arrow);
+            outline.Width = 1.25f;
             outline.Color = dark ? Color.FromArgb(243, 227, 232) : Color.White;
 
         }
@@ -1105,6 +1124,7 @@ sealed class RailView : Form
                     if (!loaded.HasValue) loaded = DateTime.UtcNow;
                     if ((DateTime.UtcNow - loaded.Value).TotalSeconds < 5) return;
                     int matched = window.trains.Count(train => train.Path != null);
+                    if (window.trains.Any(train => !window.geography.Contains(train.X, train.Y))) Environment.ExitCode = 2;
                     int platformStops = window.schedule.Trips.SelectMany(trip => trip.Calls)
                         .Select(call => call.Station).Distinct().Count(station => !string.IsNullOrWhiteSpace(station.Platform));
                     File.WriteAllText(args[1], matched + "/" + window.trains.Count + " active trains on official tracks" +
@@ -1122,13 +1142,18 @@ sealed class RailView : Form
         }
         if (args.Length == 2 && (args[0] == "--check-ui" || args[0] == "--check-ui-dark" || args[0] == "--check-details" || args[0] == "--check-settings" || args[0] == "--check-details-dark" || args[0] == "--check-settings-dark"))
         {
-            var check = new Timer { Interval = 1900 };
+            var check = new Timer { Interval = 3900 };
             window.Shown += (sender, eventArgs) => check.Start();
             check.Tick += (sender, eventArgs) => {
                 check.Stop();
                 try
                 {
-                    if (window.splash.Visible || window.trains.Count < 2) throw new InvalidOperationException();
+                    if (window.splash.Visible || window.trains.Count < 2) throw new InvalidOperationException("Map did not initialise.");
+                    if (window.trains.Select(train => window.DelayColor(train.Delay).ToArgb()).Distinct().Count() != 5)
+                        throw new InvalidOperationException();
+                    if (!window.geography.Contains(7.45, 46.95) || window.geography.Contains(6.02, 46.27) ||
+                        window.geography.Contains(8.69, 47.696) || window.geography.Places.Count < 50000)
+                        throw new InvalidOperationException();
                     if (!window.trains.Any(train => window.previousPositions.ContainsKey(train.Key) &&
                         window.previousPositions[train.Key].X != train.X)) throw new InvalidOperationException();
                     window.search.Text = "Genève";
@@ -1160,7 +1185,7 @@ sealed class RailView : Form
                         bitmap.Save(args[1], System.Drawing.Imaging.ImageFormat.Png);
                     }
                 }
-                catch { Environment.ExitCode = 2; }
+                catch (Exception error) { File.WriteAllText(args[1] + ".error.txt", error.ToString()); Environment.ExitCode = 2; }
                 check.Dispose();
                 window.Close();
             };
@@ -1226,14 +1251,22 @@ sealed class MapPanel : Panel
     void Zoom(bool plus, PointF pivot)
     {
         zoomPivot = pivot;
-        target = Math.Max(.7f, Math.Min(34f, target * (plus ? 1.22f : .82f)));
+        target = Math.Max(.7f, Math.Min(160f, target * (plus ? 1.22f : .82f)));
         Invalidate();
     }
     public float ZoomLevel { get { return zoom; } }
     public void ResetView() { offset = PointF.Empty; zoomPivot = CenterPoint; target = 1; Revision++; Invalidate(); }
+    double ProjectionScale { get { return Math.Max(1, Math.Min(Width / 5.25, (Height - 32) / 3.30)) * zoom; } }
+    public PointF Unproject(int x, int y)
+    {
+        double scale = ProjectionScale;
+        return new PointF((float)(8.225 + (x - Width / 2.0 - offset.X) / scale),
+            (float)(46.815 - (y - (Height - 32) / 2.0 - offset.Y) / (scale * 1.46)));
+    }
+    public void ZoomAtCenter(bool plus) { Zoom(plus, CenterPoint); }
     public PointF Project(double longitude, double latitude)
     {
-        double scale = Math.Min(Width / 5.25, (Height - 32) / 3.30) * zoom;
+        double scale = ProjectionScale;
         return new PointF((float)(Width / 2.0 + (longitude - 8.225) * scale + offset.X),
             (float)((Height - 32) / 2.0 - (latitude - 46.815) * scale * 1.46 + offset.Y));
     }

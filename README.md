@@ -25,13 +25,13 @@ The settings toolbar lets you choose the theme, marker size, visible map layers,
 
 ## Data and coverage
 
-The map contains the federal railway network, official Swiss place names and all railway stops present in the loaded timetable. Smaller stations and villages appear progressively as you zoom in. Directional arrows move along matched routes through the rail network. Hollow arrows identify estimates whose route could not be matched to a track.
+The map contains the federal railway network, official Swiss place names and all railway stops present in the loaded timetable. Smaller stations and villages appear progressively as you zoom in. Directional arrows move along matched routes through the rail network. Train estimates are recalculated every three seconds. Only positions inside the Swiss border are included, including the Swiss portions of international trips. Hollow arrows identify estimates whose route could not be matched to a track.
 
-To use live predictions, open **Settings** from the gear button and supply a personal [GTFS-RT key](https://api-manager.opentransportdata.swiss/). RailView refreshes predictions every 45 seconds by default and applies matched delays and cancellations. A Service Alerts subscription supplies available incident details in the train sheet. The keys stay in memory for the session.
+To use live predictions, open **Settings** from the gear button and supply a personal [GTFS-RT key](https://api-manager.opentransportdata.swiss/). RailView polls predictions every 35 seconds by default and applies matched delays and cancellations. A Service Alerts subscription supplies available incident details in the train sheet. The keys stay in memory for the session.
 
 Planned platforms use the official GTFS platform code when supplied. The train sheet shows the scheduled time alongside a matching arrival prediction. The optional [Train Formation Service](https://opentransportdata.swiss/en/cookbook/realtime-prediction-cookbook/formationsdaten/) supplies coaches, equipment and sectors for supported operators and verified journeys. Request formation on demand from the train sheet after entering a dedicated key.
 
-Green indicates a confirmed prediction with under one minute of delay, yellow 1–4 minutes, orange 5–14 minutes, and red 15 minutes or more. Grey means that a realtime prediction is unavailable. The public feed supplies trip updates but publishes no measured vehicle coordinates. Freight and unscheduled movements are generally outside the passenger timetable.
+Green indicates a confirmed prediction with under one minute of delay, yellow 1–4 minutes, orange 5–14 minutes, and red 15 minutes or more. Grey means that a realtime prediction is unavailable. The demonstration uses simulated delays to illustrate all five colours. The public feed supplies trip updates but publishes no measured vehicle coordinates. Freight and unscheduled movements are generally outside the passenger timetable.
 
 See [data provenance and attribution](docs/DATA.md) and the [changelog](CHANGELOG.md).
 

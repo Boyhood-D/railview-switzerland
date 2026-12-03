@@ -1,8 +1,18 @@
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { gzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
+import { convert, placeRows } from './map-places.mjs';
 
 const [railPath, namesPath, borderPath, output] = process.argv.slice(2);
+if (railPath === '--places-only') {
+  if (!namesPath || !borderPath) throw new Error('Usage: node import-map.mjs --places-only names.csv map.gz');
+  const geometry = gunzipSync(readFileSync(borderPath)).toString('utf8').split('\n')
+    .filter(row => row.startsWith('B\t') || row.startsWith('R\t'));
+  const places = placeRows(namesPath);
+  writeFileSync(borderPath, gzipSync([...geometry, ...places].join('\n')));
+  console.log(places.length + ' populated places');
+  process.exit(0);
+}
 if (!output) throw new Error('Usage: node import-map.mjs railway.gpkg names.csv boundaries.gpkg map.gz');
 const database = new DatabaseSync(railPath, { readOnly: true });
 const segments = [];
@@ -66,33 +76,11 @@ const rings = [];
 extract(boundary.prepare("SELECT geom FROM tlm_landesgebiet WHERE icc = 'CH'").get(), rings);
 boundary.close();
 
-function convert(east, north) {
-  const e = (east - 2600000) / 1000000;
-  const n = (north - 1200000) / 1000000;
-  const lon = 2.6779094 + 4.728982 * e + 0.791484 * e * n + 0.1306 * e * n * n - 0.0436 * e ** 3;
-  const lat = 16.9023892 + 3.238272 * n - 0.270978 * e * e - 0.002528 * n * n - 0.0447 * e * e * n - 0.0140 * n ** 3;
-  return [Math.round(lon * 1000000 / .36), Math.round(lat * 1000000 / .36)];
-}
-
-const names = new Map();
-for (const row of readFileSync(namesPath, 'utf8').split('\n')) {
-  const fields = row.split(';');
-  if (fields.length !== 15 || !fields[8].includes('SIEDLUNG')) continue;
-  const population = Number(fields[11].replaceAll("'", '').match(/\d+/)?.[0]);
-  const east = Number(fields[12]);
-  const north = Number(fields[13]);
-  if (fields[11].startsWith('<') || !Number.isFinite(population) || !east || !north || population < 20) continue;
-  const name = fields[1].replace(/^"|"$/g, '');
-  const point = convert(east, north);
-  const key = name + '|' + Math.round(east / 450) + '|' + Math.round(north / 450);
-  if (!names.has(key) || names.get(key).population < population) names.set(key, { name, point, population });
-}
-const places = [...names.values()].sort((a, b) => b.population - a.population);
 const lines = [
   ...rings.map(ring => 'B\t' + ring.flat().join(' ')),
   ...segments.map(({track, record, first, last}) => ['R', track.flat().join(' '),
     record.rNoeudDebut, record.rNoeudFin, first.number, last.number].join('\t')),
-  ...places.map(({name, point, population}) => ['P', ...point, population, name].join('\t'))
+  ...placeRows(namesPath)
 ];
 writeFileSync(output, gzipSync(lines.join('\n')));
-console.log(segments.length + ' rail geometries, ' + places.length + ' populated places');
+console.log(segments.length + ' rail geometries');
