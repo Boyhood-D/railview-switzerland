@@ -1,28 +1,32 @@
-<p align="center"><img src="https://raw.githubusercontent.com/Boyhood-D/railview-switzerland/952e1ea7caee9fe470cf751870460c1cbf235c66/public/railview.svg" width="80" height="80" alt="Logo RailView Switzerland"></p>
+<p align="center"><img src="public/railview.svg" width="80" height="80" alt="RailView Switzerland logo"></p>
 
 <h1 align="center">RailView Switzerland</h1>
 
-A map for following passenger trains across Switzerland, from SBB CFF FFS services to regional networks.
+A portable Windows map for exploring Switzerland’s rail network and following scheduled passenger trains. The desktop interface is in French.
 
-RailView will estimate train positions along the railway network using published timetables and available real-time updates. It is an independent Boyhood project, alongside [Airview](https://github.com/Boyhood-D/Airview).
+[Download the Windows portable release](https://github.com/Boyhood-D/railview-switzerland/releases/latest)
 
-## Run locally
+![RailView Switzerland in dark mode, displaying the national rail network and the demonstration train list](docs/preview-dark.png)
 
-Use Node.js 22 or newer.
+[View the light theme](docs/preview.png)
 
-```sh
-npm test
-npm start
-```
+## Run
 
-Open [http://127.0.0.1:4173](http://127.0.0.1:4173). The starter page is ready for map integration. The first implementation will focus on one corridor before expanding to the rest of Switzerland.
+1. Download the Windows ZIP and extract the entire folder.
+2. Open `RailView.exe`. Keep the supplied `.rail` schedules alongside the executable so the current timetable loads automatically.
+3. Move around the map by dragging or using the arrow keys. Zoom with the mouse wheel or the plus and minus keys. **Recentrer** restores the national view.
+4. Search by line or stop, then select a train for its next stop. **Voir la fiche du train** opens the full stop list and available predictions.
+
+Use **Ouvrir un horaire GTFS** to load an updated Swiss timetable ZIP. Without a timetable, the app opens a clearly labelled simulation.
 
 ## Data and coverage
 
-- [Swiss GTFS Static](https://opentransportdata.swiss/en/cookbook/timetable-cookbook/gtfs/) supplies scheduled passenger journeys and stops.
-- [Swiss GTFS Realtime](https://opentransportdata.swiss/en/cookbook/realtime-prediction-cookbook/gtfs-rt/) supplies updates where operators provide them. The published feed does not include measured vehicle positions.
-- See [the data notes](docs/DATA.md) for how estimated positions and stale updates should appear.
+The map contains the federal railway network and official Swiss place names. Names appear progressively as you zoom in. Train positions are estimates interpolated between timetable stops. The network lines show official infrastructure geometry, while estimated markers can fall away from a line between stops.
 
-## Releases
+To use live predictions, choose **Configurer les retards en direct** and supply a personal [GTFS-RT key](https://api-manager.opentransportdata.swiss/). The app requests updates every 45 seconds, applies matched delay predictions and skips matched cancellations. The key stays in memory for the session. Coverage depends on train services and dates in the loaded timetable and the operators contributing realtime updates. The public feed supplies trip updates and publishes no measured vehicle coordinates. Freight and unscheduled movements are generally outside the passenger timetable.
 
-See the [release checklist](docs/RELEASING.md) and [changelog](CHANGELOG.md).
+See [data provenance and attribution](docs/DATA.md) and the [changelog](CHANGELOG.md).
+
+## Build
+
+On Windows with .NET Framework 4.8, run `powershell -ExecutionPolicy Bypass -File desktop/build.ps1`. The executable is written to `dist/RailView.exe`. Run `node --test` from the repository root to check the original web starter. See the [release checklist](docs/RELEASING.md) for packaging and verification.

@@ -1,28 +1,27 @@
-name: Draft release
+name: Build Windows release
 on:
   push:
     tags:
       - 'v*'
 permissions:
-  contents: write
+  contents: read
 jobs:
-  release:
-    runs-on: ubuntu-latest
+  windows:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
-      - run: npm test
-      - name: Package site
+          node-version: 24
+      - run: node --test
+      - name: Build portable executable
+        shell: powershell
         run: |
-          test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"
-          (cd public && zip -r "../railview-switzerland-${GITHUB_REF_NAME}.zip" .)
-          sha256sum "railview-switzerland-${GITHUB_REF_NAME}.zip" > SHA256SUMS.txt
-      - name: Create draft
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$GITHUB_REF_NAME" \
-            "railview-switzerland-${GITHUB_REF_NAME}.zip" SHA256SUMS.txt \
-            --verify-tag --draft --generate-notes
+          $expected = 'v' + (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_NAME -ne $expected) { throw "Tag does not match package.json" }
+          ./desktop/build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RailView-Windows
+          path: dist/RailView.exe
+          if-no-files-found: error
