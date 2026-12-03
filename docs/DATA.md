@@ -7,6 +7,8 @@
 - Train position is estimated from successive stops and their scheduled or predicted times. RailView follows a plausible connected path through the FOT network when it can associate both stops. A hollow arrow marks an unmatched interpolation. This does not establish the exact path or track taken by a train.
 - [Swiss GTFS-RT Service Alerts](https://opentransportdata.swiss/en/cookbook/event-cookbook/gtfs-sa/) provide operational notices when available. The app distinguishes alerts matched to a specific train from broader line alerts. With no compatible alert, the delay reason remains unavailable.
 - Train coverage includes rail journeys present in the loaded passenger timetable. Freight, special or unscheduled movements may be absent. Station dots and labels are derived from all railway stops in that timetable, including stops without a current train.
+- Planned platforms come from the Swiss GTFS `platform_code` field. Blank platform values are left unspecified. The app does not infer real-time platform changes from the static timetable. See [Swiss GTFS platform information](https://opentransportdata.swiss/en/cookbook/timetable-cookbook/gtfs/).
+- [Formation Service v2](https://opentransportdata.swiss/en/cookbook/realtime-prediction-cookbook/formationsdaten/) uses the train number, operating date and supported operator. A response must match the original journey ID or the scheduled endpoint sequence before formation details appear.
 
 ## Regenerate the map
 

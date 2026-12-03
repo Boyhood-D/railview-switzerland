@@ -11,8 +11,8 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("RailView Switzerland")]
 [assembly: System.Reflection.AssemblyProduct("RailView Switzerland")]
-[assembly: System.Reflection.AssemblyVersion("0.2.2.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.2.2.0")]
+[assembly: System.Reflection.AssemblyVersion("0.2.3.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.2.3.0")]
 
 sealed class Train
 {
@@ -41,6 +41,10 @@ sealed class RailView : Form
     readonly Timer timer = new Timer { Interval = 33 };
     readonly Stopwatch animation = Stopwatch.StartNew();
     readonly TextBox search = new TextBox();
+    readonly SearchField searchField;
+    readonly Preferences preferences = Preferences.Load();
+    string detailsPreview;
+    string settingsPreview;
     readonly ListBox list = new ListBox();
     readonly Label count = new Label();
     readonly Label detail = new Label();
@@ -58,6 +62,7 @@ sealed class RailView : Form
     Realtime realtime;
     ServiceAlerts alerts;
     string alertKey = Environment.GetEnvironmentVariable("RAILVIEW_GTFS_SA_KEY");
+    string formationKey = Environment.GetEnvironmentVariable("RAILVIEW_FORMATION_KEY");
     DateTime nextAlertPoll;
     DateTime nextPoll;
     string realtimeStatus = "";
@@ -87,6 +92,11 @@ sealed class RailView : Form
     public RailView(string initialSchedule = null)
     {
         network = new RailNetwork(geography.Tracks);
+        KeyPreview = true;
+        KeyDown += (sender, args) => {
+            if (args.Control && args.KeyCode == Keys.F) { search.Focus(); search.SelectAll(); args.SuppressKeyPress = true; }
+            if (args.KeyCode == Keys.Escape && search.Focused) { search.Clear(); args.SuppressKeyPress = true; }
+        };
         Text = "RailView Switzerland";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -111,30 +121,37 @@ sealed class RailView : Form
         var scheduleMenu = new ContextMenuStrip();
         scheduleMenu.Items.Add("Ouvrir un horaire", null, (sender, args) => Import());
         scheduleMenu.Items.Add("Télécharger un horaire suisse", null, (sender, args) => OpenLink("https://data.opentransportdata.swiss/fr/dataset/?q=GTFS2020"));
-        var scheduleAction = Button("Horaire  ▾", () => { });
-        scheduleAction.Click += (sender, args) => scheduleMenu.Show(scheduleAction, new Point(0, scheduleAction.Height + 3));
+        var scheduleAction = new ToolbarButton(DesktopGlyph.Chevron, "Horaire") { BackColor = ControlSurface, ForeColor = Ink };
+        scheduleAction.Click += (sender, args) => {
+            scheduleMenu.BackColor = Surface;
+            scheduleMenu.ForeColor = Ink;
+            foreach (ToolStripItem item in scheduleMenu.Items) item.ForeColor = Ink;
+            scheduleMenu.Show(scheduleAction, new Point(0, scheduleAction.Height + 3));
+        };
         commandTips.SetToolTip(scheduleAction, "Importer ou télécharger un horaire");
         actions.Controls.Add(scheduleAction);
-        actions.Controls.Add(IconButton("Recentrer la Suisse", "⦿", () => map.ResetView()));
-        theme = IconButton("Activer le thème sombre", "◐", ToggleTheme);
+        actions.Controls.Add(IconButton("Recentrer la Suisse", DesktopGlyph.Center, () => map.ResetView()));
+        theme = IconButton("Activer le thème sombre", DesktopGlyph.Theme, ToggleTheme);
         actions.Controls.Add(theme);
-        actions.Controls.Add(IconButton("Paramètres des mises à jour en direct", "⚙", ConfigureRealtime));
+        actions.Controls.Add(IconButton("Paramètres", DesktopGlyph.Settings, ConfigureRealtime));
         header.Controls.Add(actions);
         header.Controls.Add(identity);
 
-        var sidebar = new TableLayoutPanel { Dock = DockStyle.Right, Width = 310, Padding = new Padding(19, 18, 18, 12), RowCount = 6, ColumnCount = 1 };
-        foreach (var height in new[] { 27, 35, 36 }) sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+        var sidebar = new TableLayoutPanel { Dock = DockStyle.Right, Width = 310, Padding = new Padding(19, 18, 18, 12), RowCount = 5, ColumnCount = 1 };
+        foreach (var height in new[] { 45, 38 }) sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
         sidebar.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, 78));
         sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, 37));
-        sidebar.Controls.Add(new Label { Text = "Rechercher une ligne ou une gare", Dock = DockStyle.Fill, ForeColor = Muted }, 0, 0);
-        search.Dock = DockStyle.Fill;
+
+        searchField = new SearchField(search) { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 6) };
+        searchField.SetColors(ControlSurface, Ink, Muted);
         search.AccessibleName = "Rechercher une ligne ou une gare";
         search.TextChanged += (sender, args) => UpdateTrains();
-        sidebar.Controls.Add(search, 0, 1);
+        sidebar.Controls.Add(searchField, 0, 0);
         count.Dock = DockStyle.Fill;
+        count.TextAlign = ContentAlignment.MiddleLeft;
         count.Font = new Font("Segoe UI Semibold", 13);
-        sidebar.Controls.Add(count, 0, 2);
+        sidebar.Controls.Add(count, 0, 1);
         list.Dock = DockStyle.Fill;
         list.BorderStyle = BorderStyle.None;
         list.IntegralHeight = false;
@@ -142,27 +159,38 @@ sealed class RailView : Form
         list.DrawMode = DrawMode.OwnerDrawFixed;
         list.ItemHeight = 54;
         list.DrawItem += DrawTrainRow;
-        list.DoubleClick += (sender, args) => OpenDetails();
+        list.MouseClick += (sender, args) => {
+            if (preferences.ClickDetails && args.Button == MouseButtons.Left && list.IndexFromPoint(args.Location) >= 0)
+                OpenDetails();
+        };
+        list.DoubleClick += (sender, args) => { if (!preferences.ClickDetails) OpenDetails(); };
+        list.KeyDown += (sender, args) => {
+            if (args.KeyCode == Keys.Enter) { OpenDetails(); args.SuppressKeyPress = true; }
+        };
         list.SelectedIndexChanged += (sender, args) => {
             if (!refreshing) selectedId = list.SelectedIndex < 0 ? null : trains[list.SelectedIndex].Key;
             ShowSelection();
         };
-        sidebar.Controls.Add(list, 0, 3);
+        sidebar.Controls.Add(list, 0, 2);
         detail.Dock = DockStyle.Fill;
         detail.Padding = new Padding(11, 8, 9, 0);
         detail.BackColor = ControlSurface;
         detail.Margin = new Padding(0, 6, 0, 5);
         detail.ForeColor = Muted;
-        sidebar.Controls.Add(detail, 0, 4);
+        sidebar.Controls.Add(detail, 0, 3);
         details = Button("Voir la fiche du train", OpenDetails);
-        sidebar.Controls.Add(details, 0, 5);
+        sidebar.Controls.Add(details, 0, 4);
 
         map.Dock = DockStyle.Fill;
         map.AccessibleName = "Carte ferroviaire de la Suisse";
         map.PaintScene = DrawMap;
         map.Pick = point => {
             int index = trains.FindLastIndex(train => Distance(TrainPoint(train), point) < 14);
-            if (index >= 0) list.SelectedIndex = index;
+            if (index >= 0)
+            {
+                list.SelectedIndex = index;
+                if (preferences.ClickDetails) OpenDetails();
+            }
         };
         Controls.Add(map);
         Controls.Add(sidebar);
@@ -171,6 +199,7 @@ sealed class RailView : Form
         splash.BringToFront();
         splash.Paint += DrawSplash;
         Shown += async (sender, args) => {
+            DesktopArt.ApplyFrame(this, dark);
             animation.Restart();
             timer.Start();
             if (!string.IsNullOrWhiteSpace(initialSchedule))
@@ -182,26 +211,37 @@ sealed class RailView : Form
         timer.Tick += (sender, args) => {
             if (splash.Visible)
             {
-                if (animation.ElapsedMilliseconds >= 1250) splash.Hide();
+                if (preferences.ReduceMotion || animation.ElapsedMilliseconds >= 1250) splash.Hide();
                 else splash.Invalidate();
             }
             var now = DateTime.UtcNow;
-            if ((now - lastTick).TotalMilliseconds >= 450)
+            bool refreshed = (now - lastTick).TotalMilliseconds >= 450;
+            if (refreshed)
             {
                 lastTick = now;
                 PollRealtime(now);
                 PollAlerts(now);
                 UpdateTrains();
             }
-            map.Invalidate();
+            if (!preferences.ReduceMotion || refreshed) map.Invalidate();
         };
         FormClosed += (sender, args) => { timer.Dispose(); network.Dispose(); commandTips.Dispose(); scheduleMenu.Dispose(); if (baseMap != null) baseMap.Dispose(); };
         SetSchedule(CreateDemo());
+        ApplyPreferences();
     }
 
     void ToggleTheme()
     {
-        dark = !dark;
+        preferences.Dark = !dark;
+        ApplyPreferences();
+        SavePreferences(true);
+    }
+
+    void ApplyPreferences()
+    {
+        dark = preferences.Dark;
+        DesktopArt.ApplyFrame(this, dark);
+        map.SmoothZoom = !preferences.ReduceMotion;
         Surface = dark ? Color.FromArgb(23, 28, 36) : Color.White;
         ControlSurface = dark ? Color.FromArgb(44, 53, 67) : Color.FromArgb(243, 246, 249);
         Ink = dark ? Color.FromArgb(232, 240, 246) : Color.FromArgb(27, 39, 49);
@@ -209,7 +249,9 @@ sealed class RailView : Form
         Water = dark ? Color.FromArgb(25, 39, 53) : Color.FromArgb(232, 241, 247);
         theme.AccessibleName = dark ? "Activer le thème clair" : "Activer le thème sombre";
         commandTips.SetToolTip(theme, theme.AccessibleName);
-        ApplyTheme(this); mapRevision = -1;
+        ApplyTheme(this);
+        searchField.SetColors(ControlSurface, Ink, Muted);
+        mapRevision = -1;
         map.Invalidate();
         list.Invalidate();
     }
@@ -221,14 +263,22 @@ sealed class RailView : Form
         foreach (Control child in control.Controls) ApplyTheme(child);
     }
 
-    Button IconButton(string label, string symbol, Action click)
+    void SavePreferences(bool quiet)
     {
-        var button = Button(symbol, click);
-        button.AutoSize = false;
-        button.Size = new Size(39, 35);
-        button.Padding = Padding.Empty;
-        button.Font = new Font("Segoe UI Symbol", 14);
-        button.AccessibleName = label;
+        try { preferences.Save(); }
+        catch (Exception error)
+        {
+            if (!quiet && (error is IOException || error is UnauthorizedAccessException))
+                MessageBox.Show(this, "Les réglages sont actifs pour cette session. Le dossier de l’application est en lecture seule.",
+                    "Enregistrement des paramètres", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            else if (!(error is IOException || error is UnauthorizedAccessException)) throw;
+        }
+    }
+
+    Button IconButton(string label, DesktopGlyph glyph, Action click)
+    {
+        var button = new ToolbarButton(glyph) { AccessibleName = label, BackColor = ControlSurface, ForeColor = Ink };
+        button.Click += (sender, args) => click();
         commandTips.SetToolTip(button, label);
         return button;
     }
@@ -321,7 +371,7 @@ sealed class RailView : Form
     {
         if (schedule == null) return;
         var now = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, SwissTime);
-        var query = search.Text.Trim();
+        var query = search.Text.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
         if (!schedule.Demo && now.Date != serviceDate)
         {
             serviceDate = now.Date;
@@ -378,7 +428,7 @@ sealed class RailView : Form
         return CultureInfo.GetCultureInfo("fr-CH").CompareInfo.IndexOf(value, query, CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace) >= 0;
     }
 
-    void AddTrain(List<Train> output, Trip trip, double seconds, string query, DateTime serviceDay, DateTime currentDay)
+    void AddTrain(List<Train> output, Trip trip, double seconds, string[] query, DateTime serviceDay, DateTime currentDay)
     {
         var calls = trip.Calls;
 
@@ -392,7 +442,8 @@ sealed class RailView : Form
             if (delay.HasValue) seconds -= delay.Value;
         }
         if (seconds < calls[0].Arrival || seconds >= calls[calls.Count - 1].Departure) return;
-        if (query.Length > 0 && !Matches(trip.Line, query) && !calls.Any(stop => Matches(stop.Station.Name, query))) return;
+        if (query.Length > 0 && query.Any(term => !Matches(trip.Line, term) &&
+            !Matches(trip.Line.Replace(" ", ""), term) && !calls.Any(stop => Matches(stop.Station.Name, term)))) return;
         int index = FindNext(calls, seconds);
         var next = calls[index];
         var previous = index == 0 ? next : calls[index - 1];
@@ -445,7 +496,7 @@ sealed class RailView : Form
     async void PollRealtime(DateTime now)
     {
         if (schedule.Demo || string.IsNullOrWhiteSpace(realtimeKey) || now < nextPoll) return;
-        nextPoll = now.AddSeconds(45);
+        nextPoll = now.AddSeconds(preferences.UpdateSeconds);
         string requestedKey = realtimeKey;
         try
         {
@@ -480,35 +531,138 @@ sealed class RailView : Form
 
     void ConfigureRealtime()
     {
-        using (var dialog = new Form { Text = "Retards en direct", ClientSize = new Size(460, 217), StartPosition = FormStartPosition.CenterParent,
-            FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, Font = Font })
+        using (var dialog = new Form { Text = "Paramètres", ClientSize = new Size(696, 455), StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, Font = Font, ShowInTaskbar = false })
+        using (var headingFont = new Font("Segoe UI Semibold", 19))
+        using (var sectionFont = new Font("Segoe UI Semibold", 12))
         {
-            var caption = new Label { Text = "Clé personnelle pour le service GTFS-RT suisse.\nElle reste en mémoire jusqu’à la fermeture de RailView.", AutoSize = true };
-            caption.Location = new Point(16, 16);
-            var key = new TextBox { UseSystemPasswordChar = true, Text = realtimeKey ?? "", AccessibleName = "Clé GTFS-RT" };
-            key.SetBounds(16, 70, 428, 26);
-            var accept = Button("Appliquer", () => { dialog.DialogResult = DialogResult.OK; });
-            var alertCaption = new Label { Text = "Clé Service Alerts, si différente (facultatif)", AutoSize = true };
-            alertCaption.Location = new Point(16, 105);
-            var alertEntry = new TextBox { UseSystemPasswordChar = true, Text = alertKey ?? "", AccessibleName = "Clé Service Alerts" };
-            alertEntry.SetBounds(16, 131, 428, 26);
-            accept.Location = new Point(16, 170);
-            var help = Button("Obtenir une clé", () => OpenLink("https://api-manager.opentransportdata.swiss/"));
-            help.Location = new Point(125, 170);
-            dialog.Controls.AddRange(new Control[] { caption, key, alertCaption, alertEntry, accept, help });
-            dialog.AcceptButton = accept;
-            ApplyTheme(dialog);
+            dialog.BackColor = Surface;
+            dialog.Shown += (sender, args) => DesktopArt.ApplyFrame(dialog, dark);
+            dialog.ForeColor = Ink;
+            var heading = new Label { Text = "Paramètres", Font = headingFont, ForeColor = Ink };
+            heading.SetBounds(21, 13, 500, 37);
+            dialog.Controls.Add(heading);
+            var mapGroup = new Panel { BackColor = ControlSurface };
+            mapGroup.SetBounds(23, 65, 315, 315);
+            var dataGroup = new Panel { BackColor = ControlSurface };
+            dataGroup.SetBounds(354, 65, 319, 315);
+            dialog.Controls.AddRange(new Control[] { mapGroup, dataGroup });
+
+            Action<Panel, string, int, Font> label = (panel, caption, y, font) => {
+                var item = new Label { Text = caption, ForeColor = Ink, Font = font };
+                item.SetBounds(14, y, 286, 27);
+                panel.Controls.Add(item);
+            };
+            Func<Panel, string, bool, int, CheckBox> toggle = (panel, caption, value, y) => {
+                var box = new CheckBox { Text = caption, Checked = value, ForeColor = Ink, FlatStyle = FlatStyle.Standard };
+                box.SetBounds(14, y, 286, 25);
+                panel.Controls.Add(box);
+                return box;
+            };
+            Func<Panel, string, string[], int, int, ComboBox> choices = (panel, caption, options, selected, y) => {
+                label(panel, caption, y, Font);
+                var picker = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, DrawMode = DrawMode.OwnerDrawFixed,
+                    FlatStyle = FlatStyle.Flat, ForeColor = Ink, BackColor = Surface, AccessibleName = caption };
+                picker.DrawItem += (sender, args) => {
+                    var fillColor = (args.State & DrawItemState.Selected) != 0 && picker.DroppedDown ? ControlSurface : Surface;
+                    using (var fill = new SolidBrush(fillColor)) args.Graphics.FillRectangle(fill, args.Bounds);
+                    if (args.Index >= 0)
+                    {
+                        var textBox = new Rectangle(args.Bounds.X + 5, args.Bounds.Y, args.Bounds.Width - 6, args.Bounds.Height);
+                        TextRenderer.DrawText(args.Graphics, picker.Items[args.Index].ToString(), Font, textBox, Ink,
+                            TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                    }
+                    if ((args.State & DrawItemState.Focus) != 0) args.DrawFocusRectangle();
+                };
+                picker.Items.AddRange(options);
+                picker.SelectedIndex = selected;
+                picker.SetBounds(14, y + 26, 286, 27);
+                panel.Controls.Add(picker);
+                return picker;
+            };
+            Func<Panel, string, string, int, TextBox> password = (panel, caption, value, y) => {
+                label(panel, caption, y, Font);
+                var box = new TextBox { Text = value ?? "", UseSystemPasswordChar = true, BackColor = Surface,
+                    ForeColor = Ink, AccessibleName = caption };
+                box.SetBounds(14, y + 26, 286, 27);
+                panel.Controls.Add(box);
+                return box;
+            };
+
+            label(mapGroup, "Carte et affichage", 11, sectionFont);
+            var themeChoice = choices(mapGroup, "Apparence", new[] { "Clair", "Sombre" }, preferences.Dark ? 1 : 0, 43);
+            var sizeChoice = choices(mapGroup, "Taille des flèches", new[] { "Petite", "Moyenne", "Grande" }, preferences.MarkerSize, 100);
+            var stationChoice = toggle(mapGroup, "Afficher les gares", preferences.Stations, 161);
+            var placeChoice = toggle(mapGroup, "Afficher les villes et villages", preferences.Places, 189);
+            var trackChoice = toggle(mapGroup, "Afficher le réseau ferroviaire", preferences.Tracks, 217);
+            var animationsChoice = toggle(mapGroup, "Réduire les animations", preferences.ReduceMotion, 245);
+            var clickChoice = toggle(mapGroup, "Ouvrir la fiche au premier clic", preferences.ClickDetails, 273);
+
+            label(dataGroup, "Mises à jour officielles", 11, sectionFont);
+            var refreshChoice = choices(dataGroup, "Actualisation des prévisions", new[] { "45 secondes", "60 secondes", "90 secondes" },
+                preferences.UpdateSeconds == 90 ? 2 : preferences.UpdateSeconds == 60 ? 1 : 0, 43);
+            var key = password(dataGroup, "Clé GTFS-RT", realtimeKey, 101);
+            var alertEntry = password(dataGroup, "Clé Service Alerts si différente", alertKey, 156);
+            var formationEntry = password(dataGroup, "Clé Composition (facultatif)", formationKey, 211);
+            var help = Button("Obtenir les clés", () => OpenLink("https://api-manager.opentransportdata.swiss/"));
+            help.BackColor = Surface;
+            help.ForeColor = Ink;
+            help.Location = new Point(14, 273);
+            dataGroup.Controls.Add(help);
+            commandTips.SetToolTip(formationEntry, "Les clés restent en mémoire pour cette session.");
+
+            var save = new CheckBox { Text = "Mémoriser mes préférences dans le dossier portable", Checked = preferences.Keep, AutoSize = true, ForeColor = Ink };
+            save.Location = new Point(23, 400);
+            var apply = Button("Appliquer", () => { dialog.DialogResult = DialogResult.OK; });
+            apply.Location = new Point(576, 395);
+            apply.BackColor = ControlSurface;
+            apply.ForeColor = Ink;
+            dialog.Controls.AddRange(new Control[] { save, apply });
+            dialog.AcceptButton = apply;
+            if (!string.IsNullOrEmpty(settingsPreview))
+            {
+                var photo = new Timer { Interval = 425 };
+                dialog.Shown += (sender, args) => photo.Start();
+                photo.Tick += (sender, args) => {
+                    photo.Stop();
+                    using (var bitmap = new Bitmap(dialog.Width, dialog.Height))
+                    {
+                        dialog.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+                        bitmap.Save(settingsPreview, System.Drawing.Imaging.ImageFormat.Png);
+                    }
+                    photo.Dispose();
+                    dialog.Close();
+                };
+            }
             if (dialog.ShowDialog(this) != DialogResult.OK) return;
-            realtimeKey = key.Text.Trim();
-            alertKey = alertEntry.Text.Trim();
-            alerts = null;
-            nextAlertPoll = DateTime.MinValue;
-            realtime = null;
-            realtimeStatus = "";
-            nextPoll = DateTime.MinValue;
-            SetSource();
-            PollRealtime(DateTime.UtcNow);
-            PollAlerts(DateTime.UtcNow);
+
+            preferences.Dark = themeChoice.SelectedIndex == 1;
+            preferences.MarkerSize = sizeChoice.SelectedIndex;
+            preferences.Stations = stationChoice.Checked;
+            preferences.Places = placeChoice.Checked;
+            preferences.Tracks = trackChoice.Checked;
+            preferences.ReduceMotion = animationsChoice.Checked;
+            preferences.ClickDetails = clickChoice.Checked;
+            preferences.UpdateSeconds = new[] { 45, 60, 90 }[refreshChoice.SelectedIndex];
+            preferences.Keep = save.Checked;
+            ApplyPreferences();
+            SavePreferences(false);
+
+            formationKey = formationEntry.Text.Trim();
+            string newKey = key.Text.Trim();
+            string newAlertKey = alertEntry.Text.Trim();
+            if (realtimeKey != newKey || alertKey != newAlertKey)
+            {
+                realtimeKey = newKey;
+                alertKey = newAlertKey;
+                realtime = null;
+                alerts = null;
+                realtimeStatus = "";
+                nextPoll = nextAlertPoll = DateTime.MinValue;
+                SetSource();
+                PollRealtime(DateTime.UtcNow);
+                PollAlerts(DateTime.UtcNow);
+            }
         }
     }
 
@@ -539,52 +693,53 @@ sealed class RailView : Form
 
     static string DelayText(int? delay)
     {
-        if (!delay.HasValue) return "Retard indisponible";
+        if (!delay.HasValue) return "Horaire prévu · aucune mise à jour";
         if (Math.Abs((long)delay.Value) < 60) return "À l’heure selon la prévision";
         return (delay.Value > 0 ? "+" : "−") + Math.Abs(delay.Value / 60) + " min";
     }
 
     void OpenDetails()
     {
-        var train = trains.FirstOrDefault(item => item.Key == selectedId);
-        if (train == null) return;
-        using (var dialog = new Form { Text = train.Trip.Line + " · " + train.Trip.Calls.Last().Station.Name,
-            ClientSize = new Size(630, 470), StartPosition = FormStartPosition.CenterParent, MinimizeBox = false, Font = Font })
+        var original = trains.FirstOrDefault(item => item.Key == selectedId);
+        if (original == null) return;
+        using (var dialog = new TrainDetails(original, schedule.Demo, Surface, ControlSurface, Ink, Muted))
         {
-            var title = new Label { Text = train.Trip.Calls.First().Station.Name + " → " + train.Trip.Calls.Last().Station.Name +
-                "\n" + (schedule.Demo ? "Trajet simulé" : DelayText(train.Delay) + " · Position estimée"),
-                Dock = DockStyle.Top, Height = 66, Padding = new Padding(15, 9, 10, 0) };
-            var stops = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, AccessibleName = "Arrêts et heures du train" };
-            stops.Columns.Add("Arrêt", 250);
-            stops.Columns.Add("Arrivée prévue", 116);
-            stops.Columns.Add("Départ prévu", 116);
-            stops.Columns.Add("Prévision GTFS-RT", 135);
-            var currentDay = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, SwissTime).Date;
-            var update = HasFreshRealtime ? realtime.Find(train.Trip, train.ServiceDate, currentDay) : null;
-            for (int index = 0; index < train.Trip.Calls.Count; index++)
+            if (!schedule.Demo && FormationService.Supports(original.Trip))
             {
-                var stop = train.Trip.Calls[index];
-                var row = new ListViewItem(stop.Station.Name);
-                row.SubItems.Add(schedule.Demo ? "—" : train.ServiceDate.AddSeconds(stop.Arrival).ToString("HH:mm"));
-                row.SubItems.Add(schedule.Demo ? "—" : train.ServiceDate.AddSeconds(stop.Departure).ToString("HH:mm"));
-                int? delay = update == null ? null : update.DelayThrough(train.Trip.Calls, index, train.ServiceDate, SwissTime);
-                row.SubItems.Add(delay.HasValue ? DelayText(delay) : "—");
-                stops.Items.Add(row);
+                Func<Task<FormationResult>> fetch = null;
+                if (!string.IsNullOrWhiteSpace(formationKey))
+                    fetch = () => FormationService.Fetch(trains.FirstOrDefault(train => train.Key == original.Key) ?? original, formationKey);
+                dialog.EnableFormation(fetch);
             }
-            string[] notices = alerts == null || schedule.Demo ? new string[0] : alerts.For(train.Trip, train.ServiceDate, DateTime.UtcNow).Take(3).ToArray();
-            var explanation = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, BorderStyle = BorderStyle.None,
-                Dock = DockStyle.Bottom, Height = notices.Length == 0 ? 30 : 100, AccessibleName = "Alertes officielles",
-                Text = notices.Length > 0 ? string.Join(Environment.NewLine + Environment.NewLine, notices) :
-                    (train.Delay.GetValueOrDefault() >= 60 ? "Motif du retard indisponible." : ""),
-                Visible = notices.Length > 0 || train.Delay.GetValueOrDefault() >= 60 };
-            dialog.Controls.Add(stops);
-            dialog.Controls.Add(explanation);
-            var reference = new Label { Text = schedule.Demo ? "Démonstration" : "Identifiant : " + train.Trip.Id, Dock = DockStyle.Bottom,
-                Height = 30, Padding = new Padding(12, 4, 0, 0), AutoEllipsis = true };
-
-            dialog.Controls.Add(reference);
-            dialog.Controls.Add(title);
-            ApplyTheme(dialog);
+            dialog.Observe(() => {
+                var current = trains.FirstOrDefault(item => item.Key == original.Key);
+                var swissDay = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, SwissTime).Date;
+                var prediction = HasFreshRealtime ? realtime.Find(original.Trip, original.ServiceDate, swissDay) : null;
+                var notices = alerts == null || schedule.Demo ? new string[0] :
+                    alerts.For(original.Trip, original.ServiceDate, DateTime.UtcNow).Take(3).ToArray();
+                int? delay = current == null ? null : current.Delay;
+                string statusText = schedule.Demo ? "Démonstration" : DelayText(delay);
+                if (prediction != null && prediction.Cancelled) statusText = "Train supprimé selon le flux officiel";
+                else if (current == null) statusText = "Trajet terminé ou indisponible";
+                if (notices.Length == 0 && delay.GetValueOrDefault() >= 60)
+                    notices = new[] { "La cause du retard n’a pas été communiquée pour ce train." };
+                dialog.UpdateDetails(current, prediction, SwissTime, statusText, DelayColor(delay), notices);
+            });
+            if (!string.IsNullOrEmpty(detailsPreview))
+            {
+                var preview = new Timer { Interval = 450 };
+                dialog.Shown += (sender, args) => preview.Start();
+                preview.Tick += (sender, args) => {
+                    preview.Stop();
+                    using (var bitmap = new Bitmap(dialog.Width, dialog.Height))
+                    {
+                        dialog.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+                        bitmap.Save(detailsPreview, System.Drawing.Imaging.ImageFormat.Png);
+                    }
+                    preview.Dispose();
+                    dialog.Close();
+                };
+            }
             dialog.ShowDialog(this);
         }
     }
@@ -593,15 +748,15 @@ sealed class RailView : Form
     {
         var selected = trains.FirstOrDefault(train => train.Key == selectedId);
         if (details != null) details.Visible = selected != null;
+        detail.Visible = selected != null || trains.Count == 0;
         if (selected != null)
             detail.Text = (selected.Remaining == 0 ? "À quai · " : "Prochain arrêt · ") + selected.Next.Station.Name +
                 (selected.Remaining == 0 || schedule.Demo ? "" : " · " + selected.Remaining + " min") +
-                (schedule.Demo ? "" : Environment.NewLine + DelayText(selected.Delay)) +
-                (selected.Path == null ? Environment.NewLine + "Tracé non associé" : "");
+                (schedule.Demo ? "" : Environment.NewLine + DelayText(selected.Delay)) ;
         else if (!schedule.Demo && (serviceDate < schedule.First || serviceDate > schedule.Last))
             detail.Text = "Cet horaire ne couvre pas la date d’aujourd’hui.";
         else
-            detail.Text = trains.Count == 0 ? "Aucun train pour cette recherche ou à cette heure." : "Sélectionnez un train pour voir son prochain arrêt.";
+            detail.Text = trains.Count == 0 ? "Aucun train pour cette recherche ou à cette heure." : "";
     }
 
     void DrawTrainRow(object sender, DrawItemEventArgs args)
@@ -633,7 +788,7 @@ sealed class RailView : Form
         if (!previousPositions.TryGetValue(train.Key, out previousTrain) ||
             Math.Abs(previousTrain.X - train.X) > .095 || Math.Abs(previousTrain.Y - train.Y) > .095)
             return map.Project(train.X, train.Y);
-        double fraction = Math.Min(1, motion.Elapsed.TotalMilliseconds / 450.0);
+        double fraction = preferences.ReduceMotion ? 1 : Math.Min(1, motion.Elapsed.TotalMilliseconds / 450.0);
         if (train.Path != null)
         {
             PointF point, tangent;
@@ -673,6 +828,7 @@ sealed class RailView : Form
                 g.DrawPath(edge, polygon);
             }
         }
+        if (preferences.Tracks)
         using (var line = new Pen(dark ? Color.FromArgb(102, 135, 153) : Color.FromArgb(136, 163, 179), map.ZoomLevel < 1.5 ? 1.15f : 1.8f))
         foreach (var track in geography.Tracks)
         {
@@ -686,8 +842,8 @@ sealed class RailView : Form
         var names = new HashSet<string>(StringComparer.CurrentCultureIgnoreCase);
         using (var ring = new Pen(Muted))
         {
-            foreach (var city in Cities) DrawPlace(g, city, labels, names, ring, 4);
-            if (map.ZoomLevel >= 2.4)
+            if (preferences.Places) foreach (var city in Cities) DrawPlace(g, city, labels, names, ring, 4);
+            if (preferences.Stations && map.ZoomLevel >= 2.4)
             {
                 using (var stationInk = new SolidBrush(dark ? Color.FromArgb(194, 218, 230) : Color.FromArgb(85, 123, 149)))
                 for (int i = Cities.Length; i < mapStations.Length; i++)
@@ -702,7 +858,7 @@ sealed class RailView : Form
             }
             int minPopulation = map.ZoomLevel < 1.8 ? 49000 : map.ZoomLevel < 3 ? 9000 : map.ZoomLevel < 6 ? 1900 :
                 map.ZoomLevel < 10 ? 900 : map.ZoomLevel < 16 ? 100 : 20;
-            foreach (var city in geography.Places)
+            if (preferences.Places) foreach (var city in geography.Places)
             {
                 if (city.Population < minPopulation) break;
                 DrawPlace(g, city, labels, names, ring, 2);
@@ -734,7 +890,8 @@ sealed class RailView : Form
         names.Add(city.Name);
         g.FillEllipse(Brushes.White, p.X - radius, p.Y - radius, radius * 2, radius * 2);
         g.DrawEllipse(ring, p.X - radius, p.Y - radius, radius * 2, radius * 2);
-        TextRenderer.DrawText(g, city.Name, Font, bounds, Ink);
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+        using (var textBrush = new SolidBrush(Ink)) g.DrawString(city.Name, Font, textBrush, bounds.Location);
     }
 
     void DrawMap(Graphics g)
@@ -757,11 +914,11 @@ sealed class RailView : Form
             var p = TrainPoint(train, out angle);
             if (p.X < -18 || p.X > map.Width + 18 || p.Y < -18 || p.Y > map.Height + 18) continue;
             bool active = train.Key == selectedId;
-            float radius = active ? 11 : 7;
+            float radius = (active ? 11 : map.ZoomLevel < 1.4 ? 5.5f : 7) + (preferences.MarkerSize - 1) * 1.6f;
             if (active)
             using (var halo = new SolidBrush(Color.FromArgb(65, Accent)))
             {
-                float spread = 16 + (float)(3 * Math.Sin(animation.Elapsed.TotalSeconds * 5));
+                float spread = preferences.ReduceMotion ? 16 : 16 + (float)(3 * Math.Sin(animation.Elapsed.TotalSeconds * 5));
                 g.FillEllipse(halo, p.X - spread, p.Y - spread, spread * 2, spread * 2);
             }
 
@@ -843,6 +1000,22 @@ sealed class RailView : Form
     [STAThread]
     static void Main(string[] args)
     {
+        if (args.Length == 2 && args[0] == "--check-formation")
+        {
+            try
+            {
+                var station = new Station { Didok = 8503000 };
+                var train = new Train { ServiceDate = new DateTime(2026, 12, 3), Next = new Call { Station = station },
+                    Trip = new Trip { Number = 725, Id = "example", OriginalId = "ch:1:sjyid:100015:725-001", AgencyId = "11" } };
+                var json = File.ReadAllText(args[1]);
+                var data = FormationService.Parse(json, train);
+                if (data.Vehicles.Count != 1 || data.Vehicles[0].Sector != "B" || !data.StopMatched) Environment.ExitCode = 2;
+                train.Trip.OriginalId = "unrelated";
+                if (FormationService.Parse(json, train).Vehicles.Count != 0) Environment.ExitCode = 2;
+            }
+            catch { Environment.ExitCode = 2; }
+            return;
+        }
         if (args.Length == 2 && args[0] == "--check-alert")
         {
             try
@@ -932,7 +1105,11 @@ sealed class RailView : Form
                     if (!loaded.HasValue) loaded = DateTime.UtcNow;
                     if ((DateTime.UtcNow - loaded.Value).TotalSeconds < 5) return;
                     int matched = window.trains.Count(train => train.Path != null);
-                    File.WriteAllText(args[1], matched + "/" + window.trains.Count + " active trains on official tracks");
+                    int platformStops = window.schedule.Trips.SelectMany(trip => trip.Calls)
+                        .Select(call => call.Station).Distinct().Count(station => !string.IsNullOrWhiteSpace(station.Platform));
+                    File.WriteAllText(args[1], matched + "/" + window.trains.Count + " active trains on official tracks" +
+                        Environment.NewLine + platformStops + " timetable stop records with a planned platform");
+                    if (platformStops == 0) Environment.ExitCode = 2;
                     if (window.trains.Count > 4 && matched == 0) Environment.ExitCode = 2;
                 }
                 probe.Stop();
@@ -943,7 +1120,7 @@ sealed class RailView : Form
                 window.Close();
             };
         }
-        if (args.Length == 2 && (args[0] == "--check-ui" || args[0] == "--check-ui-dark"))
+        if (args.Length == 2 && (args[0] == "--check-ui" || args[0] == "--check-ui-dark" || args[0] == "--check-details" || args[0] == "--check-settings" || args[0] == "--check-details-dark" || args[0] == "--check-settings-dark"))
         {
             var check = new Timer { Interval = 1900 };
             window.Shown += (sender, eventArgs) => check.Start();
@@ -959,11 +1136,24 @@ sealed class RailView : Form
                     window.search.Clear();
                     window.list.SelectedIndex = 0;
                     if (string.IsNullOrEmpty(window.selectedId)) throw new InvalidOperationException();
-                    if (args[0] == "--check-ui-dark") window.ToggleTheme();
+                    if (args[0].EndsWith("-dark", StringComparison.Ordinal)) { window.preferences.Dark = true; window.ApplyPreferences(); }
                     if (window.geography.Boundaries.SelectMany(ring => ring).Any(station => {
                         var point = window.map.Project(station.X, station.Y);
                         return point.X < 0 || point.Y < 0 || point.X > window.map.Width || point.Y > window.map.Height;
                     })) throw new InvalidOperationException();
+                    if (args[0].StartsWith("--check-settings", StringComparison.Ordinal))
+                    {
+                        window.settingsPreview = args[1];
+                        window.ConfigureRealtime();
+                        if (!File.Exists(args[1])) throw new InvalidOperationException();
+                    }
+                    else if (args[0].StartsWith("--check-details", StringComparison.Ordinal))
+                    {
+                        window.detailsPreview = args[1];
+                        window.OpenDetails();
+                        if (!File.Exists(args[1])) throw new InvalidOperationException();
+                    }
+                    else
                     using (var bitmap = new Bitmap(window.Width, window.Height))
                     {
                         window.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
@@ -985,6 +1175,7 @@ sealed class MapPanel : Panel
     public Action<Point> Pick;
     float zoom = 1, target = 1;
     public int Revision { get; private set; }
+    public bool SmoothZoom = true;
     PointF offset;
     PointF zoomPivot;
     Point previous, origin;
@@ -1050,7 +1241,7 @@ sealed class MapPanel : Panel
     {
         if (zoom != target)
         {
-            float nextZoom = Math.Abs(target - zoom) < .008f ? target : zoom + (target - zoom) * .25f;
+            float nextZoom = !SmoothZoom || Math.Abs(target - zoom) < .008f ? target : zoom + (target - zoom) * .25f;
             var center = CenterPoint;
             float ratio = nextZoom / zoom;
             offset.X = zoomPivot.X - center.X + (center.X + offset.X - zoomPivot.X) * ratio;

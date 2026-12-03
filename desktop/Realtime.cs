@@ -63,9 +63,12 @@ sealed class Realtime
     public TripUpdate Find(Trip trip, DateTime date, DateTime currentDate)
     {
         TripUpdate update;
-        if (updates.TryGetValue(trip.Id + "/" + date.ToString("yyyyMMdd", CultureInfo.InvariantCulture), out update))
-            return update;
-        return date == currentDate && updates.TryGetValue(trip.Id + "/", out update) ? update : null;
+        string suffix = "/" + date.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+        if (updates.TryGetValue(trip.Id + suffix, out update) ||
+            (!string.IsNullOrEmpty(trip.OriginalId) && updates.TryGetValue(trip.OriginalId + suffix, out update))) return update;
+        if (date != currentDate) return null;
+        return updates.TryGetValue(trip.Id + "/", out update) ||
+            (!string.IsNullOrEmpty(trip.OriginalId) && updates.TryGetValue(trip.OriginalId + "/", out update)) ? update : null;
     }
 
     public static async Task<Realtime> Fetch(string token)
@@ -336,7 +339,7 @@ sealed class AlertTarget
     public bool Matches(Trip trip, DateTime date)
     {
         if (!IsTripSpecific && string.IsNullOrEmpty(Route)) return false;
-        if (IsTripSpecific && Trip != trip.Id && OriginalTrip != trip.Id) return false;
+        if (IsTripSpecific && Trip != trip.Id && OriginalTrip != trip.Id && (string.IsNullOrEmpty(trip.OriginalId) || (Trip != trip.OriginalId && OriginalTrip != trip.OriginalId))) return false;
         if (!string.IsNullOrEmpty(Route) && Route != trip.RouteId) return false;
         if (!string.IsNullOrEmpty(Agency) && Agency != trip.AgencyId) return false;
         if (Direction.HasValue && Direction.Value != trip.Direction) return false;

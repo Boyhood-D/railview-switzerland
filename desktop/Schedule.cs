@@ -8,9 +8,9 @@ using Microsoft.VisualBasic.FileIO;
 
 sealed class Station
 {
-    public string Name, Id;
+    public string Name, Id, Platform;
     public double X, Y;
-    public int Population;
+    public int Population, Didok;
 }
 sealed class Call
 {
@@ -19,7 +19,8 @@ sealed class Call
 }
 sealed class Trip
 {
-    public string Line, Id, Service, RouteId, AgencyId;
+    public string Line, Id, Service, RouteId, AgencyId, OriginalId;
+    public int Number;
     public int Direction = -1;
     public List<Call> Calls = new List<Call>();
 }
@@ -131,7 +132,7 @@ sealed class Schedule
         var index = stations.Select((station, position) => new { station, position }).ToDictionary(item => item.station, item => item.position);
         using (var writer = new BinaryWriter(new GZipStream(File.Create(path), CompressionLevel.Optimal)))
         {
-            writer.Write("RailView.2");
+            writer.Write("RailView.4");
             writer.Write(First.Ticks);
             writer.Write(Last.Ticks);
             writer.Write(Calendar.Count);
@@ -149,6 +150,8 @@ sealed class Schedule
             {
                 writer.Write(station.Id);
                 writer.Write(station.Name);
+                writer.Write(station.Platform ?? "");
+                writer.Write(station.Didok);
                 writer.Write(station.X);
                 writer.Write(station.Y);
             }
@@ -161,6 +164,8 @@ sealed class Schedule
                 writer.Write(trip.RouteId ?? "");
                 writer.Write(trip.AgencyId ?? "");
                 writer.Write(trip.Direction);
+                writer.Write(trip.OriginalId ?? "");
+                writer.Write(trip.Number);
                 writer.Write(trip.Calls.Count);
                 foreach (var call in trip.Calls)
                 {
@@ -179,7 +184,7 @@ sealed class Schedule
         using (var reader = new BinaryReader(new GZipStream(File.OpenRead(path), CompressionMode.Decompress)))
         {
             var format = reader.ReadString();
-            if (format != "RailView.1" && format != "RailView.2") throw new InvalidDataException("Archive RailView incompatible.");
+            if (format != "RailView.1" && format != "RailView.2" && format != "RailView.3" && format != "RailView.4") throw new InvalidDataException("Archive RailView incompatible.");
             data.First = new DateTime(reader.ReadInt64());
             data.Last = new DateTime(reader.ReadInt64());
             int calendarCount = reader.ReadInt32();
@@ -196,16 +201,19 @@ sealed class Schedule
             for (int i = 0; i < exceptionCount; i++) data.Exceptions.Add(reader.ReadString(), reader.ReadBoolean());
             var stations = new Station[reader.ReadInt32()];
             for (int i = 0; i < stations.Length; i++)
-                stations[i] = new Station { Id = reader.ReadString(), Name = reader.ReadString(), X = reader.ReadDouble(), Y = reader.ReadDouble() };
+                stations[i] = new Station { Id = reader.ReadString(), Name = reader.ReadString(),
+                    Platform = format == "RailView.3" || format == "RailView.4" ? reader.ReadString() : "",
+                    Didok = format == "RailView.4" ? reader.ReadInt32() : 0, X = reader.ReadDouble(), Y = reader.ReadDouble() };
             int tripCount = reader.ReadInt32();
             for (int i = 0; i < tripCount; i++)
             {
                 var trip = new Trip { Id = reader.ReadString(), Line = reader.ReadString(), Service = reader.ReadString() };
-                if (format == "RailView.2")
+                if (format != "RailView.1")
                 {
                     trip.RouteId = reader.ReadString();
                     trip.AgencyId = reader.ReadString();
                     trip.Direction = reader.ReadInt32();
+                    if (format == "RailView.4") { trip.OriginalId = reader.ReadString(); trip.Number = reader.ReadInt32(); }
                 }
                 int callCount = reader.ReadInt32();
                 for (int j = 0; j < callCount; j++)
@@ -237,16 +245,19 @@ sealed class Schedule
                 var routeId = row("route_id");
                 if (!routes.TryGetValue(routeId, out route)) return;
                 var id = row("trip_id");
-                int direction;
+                int direction, number;
+                int.TryParse(row("trip_short_name"), NumberStyles.None, CultureInfo.InvariantCulture, out number);
                 if (!int.TryParse(row("direction_id"), out direction)) direction = -1;
                 trips[id] = new Trip { Id = id, Line = route.Item1, Service = row("service_id"),
-                    RouteId = routeId, AgencyId = route.Item2, Direction = direction };
+                    RouteId = routeId, AgencyId = route.Item2, Direction = direction, OriginalId = row("original_trip_id"), Number = number };
             });
             Read(zip, "stops.txt", true, row => {
                 double x, y;
+                int didok;
+                int.TryParse(row("didok"), NumberStyles.None, CultureInfo.InvariantCulture, out didok);
                 if (double.TryParse(row("stop_lon"), NumberStyles.Float, CultureInfo.InvariantCulture, out x) &&
                     double.TryParse(row("stop_lat"), NumberStyles.Float, CultureInfo.InvariantCulture, out y))
-                    stations[row("stop_id")] = new Station { Name = row("stop_name"), Id = row("stop_id"), X = x, Y = y };
+                    stations[row("stop_id")] = new Station { Name = row("stop_name"), Id = row("stop_id"), Platform = row("platform_code"), Didok = didok, X = x, Y = y };
             });
             Read(zip, "calendar.txt", false, row => {
                 var start = Date(row("start_date"));

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.3
+
+- Redesigned the toolbar and search field, with keyboard shortcuts and drawing that follows both themes.
+- Added a live train sheet with next-stop timing, planned platforms, a journey timeline and an optional official formation panel.
+- Added map, motion, interaction and data preferences, with optional portable storage.
+- Matched realtime records by both the export trip ID and the original Swiss journey identifier.
+
 ## 0.2.2
 
 - Simplified the main controls with an accessible toolbar and a cleaner train panel.
