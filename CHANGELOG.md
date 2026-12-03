@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2
+
+- Simplified the main controls with an accessible toolbar and a cleaner train panel.
+
 ## 0.2.1
 
 - Show directional arrows following matched FOT rail paths and mark unmatched estimates with hollow arrows.

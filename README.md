@@ -17,13 +17,13 @@ A portable Windows map for exploring Switzerland’s rail network and following 
 3. Move around the map by dragging or using the arrow keys. Zoom with the mouse wheel or the plus and minus keys. **Recentrer** restores the national view.
 4. Search by line or stop, then select a train for its next stop. **Voir la fiche du train** opens the full stop list and available predictions.
 
-Use **Ouvrir un horaire GTFS** to load an updated Swiss timetable ZIP. Without a timetable, the app opens a clearly labelled simulation.
+Use **Horaire → Ouvrir un horaire** to load an updated Swiss timetable ZIP. Without a timetable, the app opens a clearly labelled simulation.
 
 ## Data and coverage
 
 The map contains the federal railway network, official Swiss place names and all railway stops present in the loaded timetable. Smaller stations and villages appear progressively as you zoom in. Directional arrows move along matched routes through the rail network. Hollow arrows identify estimates whose route could not be matched to a track.
 
-To use live predictions, choose **Configurer les retards en direct** and supply a personal [GTFS-RT key](https://api-manager.opentransportdata.swiss/). RailView refreshes predictions every 45 seconds and applies matched delays and cancellations. A Service Alerts subscription supplies available incident details in the train sheet. The keys stay in memory for the session.
+To use live predictions, open **Settings** from the gear button and supply a personal [GTFS-RT key](https://api-manager.opentransportdata.swiss/). RailView refreshes predictions every 45 seconds and applies matched delays and cancellations. A Service Alerts subscription supplies available incident details in the train sheet. The keys stay in memory for the session.
 
 Green indicates a confirmed prediction with under one minute of delay, yellow 1–4 minutes, orange 5–14 minutes, and red 15 minutes or more. Grey means that a realtime prediction is unavailable. The public feed supplies trip updates but publishes no measured vehicle coordinates. Freight and unscheduled movements are generally outside the passenger timetable.
 

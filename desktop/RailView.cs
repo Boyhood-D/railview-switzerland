@@ -11,8 +11,8 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("RailView Switzerland")]
 [assembly: System.Reflection.AssemblyProduct("RailView Switzerland")]
-[assembly: System.Reflection.AssemblyVersion("0.2.1.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.2.1.0")]
+[assembly: System.Reflection.AssemblyVersion("0.2.2.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.2.2.0")]
 
 sealed class Train
 {
@@ -37,6 +37,7 @@ sealed class RailView : Form
     static Color ControlSurface = Color.FromArgb(243, 246, 249);
     bool dark;
     readonly Button theme;
+    readonly ToolTip commandTips = new ToolTip();
     readonly Timer timer = new Timer { Interval = 33 };
     readonly Stopwatch animation = Stopwatch.StartNew();
     readonly TextBox search = new TextBox();
@@ -107,18 +108,25 @@ sealed class RailView : Form
         source.ForeColor = Muted;
         identity.Controls.Add(source);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, Padding = new Padding(0, 7, 0, 0) };
-        actions.Controls.Add(Button("Ouvrir un horaire GTFS", Import));
-        actions.Controls.Add(Button("Recentrer", () => map.ResetView()));
-        theme = Button("Thème sombre", ToggleTheme);
+        var scheduleMenu = new ContextMenuStrip();
+        scheduleMenu.Items.Add("Ouvrir un horaire", null, (sender, args) => Import());
+        scheduleMenu.Items.Add("Télécharger un horaire suisse", null, (sender, args) => OpenLink("https://data.opentransportdata.swiss/fr/dataset/?q=GTFS2020"));
+        var scheduleAction = Button("Horaire  ▾", () => { });
+        scheduleAction.Click += (sender, args) => scheduleMenu.Show(scheduleAction, new Point(0, scheduleAction.Height + 3));
+        commandTips.SetToolTip(scheduleAction, "Importer ou télécharger un horaire");
+        actions.Controls.Add(scheduleAction);
+        actions.Controls.Add(IconButton("Recentrer la Suisse", "⦿", () => map.ResetView()));
+        theme = IconButton("Activer le thème sombre", "◐", ToggleTheme);
         actions.Controls.Add(theme);
+        actions.Controls.Add(IconButton("Paramètres des mises à jour en direct", "⚙", ConfigureRealtime));
         header.Controls.Add(actions);
         header.Controls.Add(identity);
 
-        var sidebar = new TableLayoutPanel { Dock = DockStyle.Right, Width = 310, Padding = new Padding(19, 18, 18, 12), RowCount = 8, ColumnCount = 1 };
+        var sidebar = new TableLayoutPanel { Dock = DockStyle.Right, Width = 310, Padding = new Padding(19, 18, 18, 12), RowCount = 6, ColumnCount = 1 };
         foreach (var height in new[] { 27, 35, 36 }) sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
         sidebar.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, 78));
-        for (int row = 0; row < 3; row++) sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, 37));
+        sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, 37));
         sidebar.Controls.Add(new Label { Text = "Rechercher une ligne ou une gare", Dock = DockStyle.Fill, ForeColor = Muted }, 0, 0);
         search.Dock = DockStyle.Fill;
         search.AccessibleName = "Rechercher une ligne ou une gare";
@@ -148,11 +156,6 @@ sealed class RailView : Form
         sidebar.Controls.Add(detail, 0, 4);
         details = Button("Voir la fiche du train", OpenDetails);
         sidebar.Controls.Add(details, 0, 5);
-        sidebar.Controls.Add(Button("Configurer les retards en direct", ConfigureRealtime), 0, 6);
-        sidebar.Controls.Add(Button("Télécharger un horaire suisse", () => {
-            try { Process.Start(new ProcessStartInfo("https://data.opentransportdata.swiss/fr/dataset/?q=GTFS2020") { UseShellExecute = true }); }
-            catch (Exception error) { MessageBox.Show(this, error.Message); }
-        }), 0, 7);
 
         map.Dock = DockStyle.Fill;
         map.AccessibleName = "Carte ferroviaire de la Suisse";
@@ -192,7 +195,7 @@ sealed class RailView : Form
             }
             map.Invalidate();
         };
-        FormClosed += (sender, args) => { timer.Dispose(); network.Dispose(); if (baseMap != null) baseMap.Dispose(); };
+        FormClosed += (sender, args) => { timer.Dispose(); network.Dispose(); commandTips.Dispose(); scheduleMenu.Dispose(); if (baseMap != null) baseMap.Dispose(); };
         SetSchedule(CreateDemo());
     }
 
@@ -204,7 +207,8 @@ sealed class RailView : Form
         Ink = dark ? Color.FromArgb(232, 240, 246) : Color.FromArgb(27, 39, 49);
         Muted = dark ? Color.FromArgb(168, 187, 201) : Color.FromArgb(82, 102, 116);
         Water = dark ? Color.FromArgb(25, 39, 53) : Color.FromArgb(232, 241, 247);
-        theme.Text = dark ? "Thème clair" : "Thème sombre";
+        theme.AccessibleName = dark ? "Activer le thème clair" : "Activer le thème sombre";
+        commandTips.SetToolTip(theme, theme.AccessibleName);
         ApplyTheme(this); mapRevision = -1;
         map.Invalidate();
         list.Invalidate();
@@ -215,6 +219,24 @@ sealed class RailView : Form
         control.BackColor = control is Button || control is TextBox || control == detail ? ControlSurface : Surface;
         control.ForeColor = control == source || control == detail ? Muted : Ink;
         foreach (Control child in control.Controls) ApplyTheme(child);
+    }
+
+    Button IconButton(string label, string symbol, Action click)
+    {
+        var button = Button(symbol, click);
+        button.AutoSize = false;
+        button.Size = new Size(39, 35);
+        button.Padding = Padding.Empty;
+        button.Font = new Font("Segoe UI Symbol", 14);
+        button.AccessibleName = label;
+        commandTips.SetToolTip(button, label);
+        return button;
+    }
+
+    void OpenLink(string address)
+    {
+        try { Process.Start(new ProcessStartInfo(address) { UseShellExecute = true }); }
+        catch (Exception error) { MessageBox.Show(this, error.Message); }
     }
 
     static Button Button(string text, Action click)
@@ -471,7 +493,7 @@ sealed class RailView : Form
             var alertEntry = new TextBox { UseSystemPasswordChar = true, Text = alertKey ?? "", AccessibleName = "Clé Service Alerts" };
             alertEntry.SetBounds(16, 131, 428, 26);
             accept.Location = new Point(16, 170);
-            var help = Button("Obtenir une clé", () => Process.Start(new ProcessStartInfo("https://api-manager.opentransportdata.swiss/") { UseShellExecute = true }));
+            var help = Button("Obtenir une clé", () => OpenLink("https://api-manager.opentransportdata.swiss/"));
             help.Location = new Point(125, 170);
             dialog.Controls.AddRange(new Control[] { caption, key, alertCaption, alertEntry, accept, help });
             dialog.AcceptButton = accept;
@@ -570,7 +592,7 @@ sealed class RailView : Form
     void ShowSelection()
     {
         var selected = trains.FirstOrDefault(train => train.Key == selectedId);
-        if (details != null) details.Enabled = selected != null;
+        if (details != null) details.Visible = selected != null;
         if (selected != null)
             detail.Text = (selected.Remaining == 0 ? "À quai · " : "Prochain arrêt · ") + selected.Next.Station.Name +
                 (selected.Remaining == 0 || schedule.Demo ? "" : " · " + selected.Remaining + " min") +
