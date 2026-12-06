@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0-preview.1
+
+- Expand the map to fill the window and move train search into a collapsible panel.
+- Add a train tracking camera and a compact route strip with the next stops and expected arrival times.
+
+
 ## 0.2.4
 
 - Display only estimated train positions within Switzerland.

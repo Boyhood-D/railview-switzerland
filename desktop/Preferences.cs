@@ -6,7 +6,7 @@ using System.IO;
 sealed class Preferences
 {
     public bool Dark, ReduceMotion;
-    public bool Stations = true, Places = true, Tracks = true, ClickDetails = true, Keep;
+    public bool Stations = true, Places = true, Tracks = true, ClickDetails = false, Keep;
     public int MarkerSize = 1, UpdateSeconds = 35;
 
     static string Location { get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "RailView.settings"); } }

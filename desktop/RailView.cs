@@ -11,8 +11,8 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("RailView Switzerland")]
 [assembly: System.Reflection.AssemblyProduct("RailView Switzerland")]
-[assembly: System.Reflection.AssemblyVersion("0.2.4.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.2.4.0")]
+[assembly: System.Reflection.AssemblyVersion("0.3.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.3.0.0")]
 
 sealed class Train
 {
@@ -51,6 +51,17 @@ sealed class RailView : Form
     readonly ListBox list = new ListBox();
     readonly Label count = new Label();
     readonly Label detail = new Label();
+    readonly Label followTitle = new Label();
+    readonly Label followSource = new Label();
+    readonly Label followProgress = new Label();
+    readonly Panel followTimeline = new Panel();
+    Train timelineTrain;
+    int timelineStop;
+    readonly Label[] upcoming = { new Label(), new Label(), new Label() };
+    readonly Button followCamera;
+    bool cameraFollowing;
+    readonly Panel followCard = new Panel();
+    readonly TableLayoutPanel sidebar;
     readonly Label source = new Label();
     readonly Label headline = new Label();
     readonly MapPanel map = new MapPanel();
@@ -97,7 +108,7 @@ sealed class RailView : Form
         network = new RailNetwork(geography.Tracks);
         KeyPreview = true;
         KeyDown += (sender, args) => {
-            if (args.Control && args.KeyCode == Keys.F) { search.Focus(); search.SelectAll(); args.SuppressKeyPress = true; }
+            if (args.Control && args.KeyCode == Keys.F) { ToggleTrainList(true); search.Focus(); search.SelectAll(); args.SuppressKeyPress = true; }
             if (args.KeyCode == Keys.Escape && search.Focused) { search.Clear(); args.SuppressKeyPress = true; }
         };
         Text = "RailView Switzerland";
@@ -110,7 +121,7 @@ sealed class RailView : Form
         ClientSize = new Size(1190, 770);
         MinimumSize = new Size(860, 580);
 
-        var header = new Panel { Dock = DockStyle.Top, Height = 83, Padding = new Padding(25, 13, 25, 13) };
+        var header = new Panel { Height = 67, Padding = new Padding(15, 8, 12, 8) };
         var identity = new Panel { Dock = DockStyle.Left, Width = 340 };
         identity.Paint += (sender, args) => DrawLogo(args.Graphics, new RectangleF(0, 5, 46, 46));
         headline.Text = "RailView Switzerland";
@@ -132,19 +143,20 @@ sealed class RailView : Form
             scheduleMenu.Show(scheduleAction, new Point(0, scheduleAction.Height + 3));
         };
         commandTips.SetToolTip(scheduleAction, "Importer ou télécharger un horaire");
+        actions.Controls.Add(IconButton("Rechercher un train", DesktopGlyph.Search, () => ToggleTrainList(!sidebar.Visible)));
         actions.Controls.Add(scheduleAction);
-        actions.Controls.Add(IconButton("Recentrer la Suisse", DesktopGlyph.Center, () => map.ResetView()));
+        actions.Controls.Add(IconButton("Recentrer la Suisse", DesktopGlyph.Center, () => { cameraFollowing = false; if (followCamera != null) followCamera.Text = "Suivre le train"; map.ResetView(); }));
         theme = IconButton("Activer le thème sombre", DesktopGlyph.Theme, ToggleTheme);
         actions.Controls.Add(theme);
         actions.Controls.Add(IconButton("Paramètres", DesktopGlyph.Settings, ConfigureRealtime));
         header.Controls.Add(actions);
         header.Controls.Add(identity);
 
-        var sidebar = new TableLayoutPanel { Dock = DockStyle.Right, Width = 310, Padding = new Padding(19, 18, 18, 12), RowCount = 5, ColumnCount = 1 };
+        sidebar = new TableLayoutPanel { Width = 310, Visible = false, Padding = new Padding(14, 12, 14, 12), RowCount = 3, ColumnCount = 1 };
         foreach (var height in new[] { 45, 38 }) sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
         sidebar.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, 78));
-        sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, 37));
+
+
 
         searchField = new SearchField(search) { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 6) };
         searchField.SetColors(ControlSurface, Ink, Muted);
@@ -175,14 +187,43 @@ sealed class RailView : Form
             ShowSelection();
         };
         sidebar.Controls.Add(list, 0, 2);
-        detail.Dock = DockStyle.Fill;
-        detail.Padding = new Padding(11, 8, 9, 0);
-        detail.BackColor = ControlSurface;
-        detail.Margin = new Padding(0, 6, 0, 5);
-        detail.ForeColor = Muted;
-        sidebar.Controls.Add(detail, 0, 3);
-        details = Button("Voir la fiche du train", OpenDetails);
-        sidebar.Controls.Add(details, 0, 4);
+        followCard.Size = new Size(390, 298);
+        using (var cardShape = DesktopArt.Rounded(new RectangleF(0, 0, 390, 298), 18))
+            followCard.Region = new Region(cardShape);
+        followCard.Visible = false;
+        followTitle.Font = new Font("Segoe UI Semibold", 13);
+        followTitle.AutoEllipsis = true;
+        followTitle.SetBounds(17, 12, 303, 31);
+        followSource.SetBounds(17, 43, 348, 22);
+        followProgress.SetBounds(17, 101, 348, 22);
+        detail.Font = new Font("Segoe UI Semibold", 12);
+        detail.SetBounds(17, 67, 354, 32);
+        detail.AutoEllipsis = true;
+        for (int i = 0; i < upcoming.Length; i++)
+        {
+            upcoming[i].SetBounds(17, 176 + i * 24, 350, 23);
+            upcoming[i].AutoEllipsis = true;
+            followCard.Controls.Add(upcoming[i]);
+        }
+        details = Button("Fiche complète", OpenDetails);
+        details.Location = new Point(197, 252);
+        followCamera = Button("Suivre le train", () => {
+            cameraFollowing = !cameraFollowing;
+            var train = trains.FirstOrDefault(item => item.Key == selectedId);
+            if (cameraFollowing && train != null) map.BeginTracking(train.X, train.Y);
+            ShowSelection();
+        });
+        followCamera.Location = new Point(16, 252);
+        var closeFollow = IconButton("Fermer le suivi", DesktopGlyph.Close, () => {
+            list.ClearSelected();
+            selectedId = null;
+            ShowSelection();
+        });
+        closeFollow.Location = new Point(338, 9);
+        followTimeline.SetBounds(17, 124, 354, 48);
+        followTimeline.AccessibleName = "Progression du train entre les arrêts";
+        followTimeline.Paint += DrawFollowTimeline;
+        followCard.Controls.AddRange(new Control[] { followTitle, followSource, detail, followProgress, followTimeline, details, followCamera, closeFollow });
 
         map.Dock = DockStyle.Fill;
         var zoomButtons = new FlowLayoutPanel { Name = "MapZoom", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, FlowDirection = FlowDirection.TopDown, WrapContents = false,
@@ -190,9 +231,21 @@ sealed class RailView : Form
         zoomButtons.Controls.Add(IconButton("Zoom avant", DesktopGlyph.Plus, () => map.ZoomAtCenter(true)));
         zoomButtons.Controls.Add(IconButton("Zoom arrière", DesktopGlyph.Minus, () => map.ZoomAtCenter(false)));
         map.Controls.Add(zoomButtons);
-        map.Resize += (sender, args) => zoomButtons.Location = new Point(Math.Max(0, map.ClientSize.Width - zoomButtons.Width - 15), 14);
+        Action placeOverlays = () => {
+            header.SetBounds(14, 12, Math.Max(1, map.Width - 28), 67);
+            sidebar.SetBounds(map.Width - 324, 91, 310, Math.Max(180, map.Height - 160));
+            zoomButtons.Location = new Point(map.Width - zoomButtons.Width - (sidebar.Visible ? 338 : 15), 91);
+            followCard.Location = new Point(sidebar.Visible ? 15 : map.Width - followCard.Width - 15, Math.Max(92, map.Height - followCard.Height - 72));
+        };
+        map.Resize += (sender, args) => placeOverlays();
+        sidebar.VisibleChanged += (sender, args) => placeOverlays();
         map.AccessibleName = "Carte ferroviaire de la Suisse";
         map.PaintScene = DrawMap;
+        map.ManualPan = () => {
+            if (!cameraFollowing) return;
+            cameraFollowing = false;
+            followCamera.Text = "Suivre le train";
+        };
         map.Pick = point => {
             int index = trains.FindLastIndex(train => Distance(TrainPoint(train), point) < 14);
             if (index >= 0)
@@ -202,8 +255,8 @@ sealed class RailView : Form
             }
         };
         Controls.Add(map);
-        Controls.Add(sidebar);
-        Controls.Add(header);
+        map.Controls.AddRange(new Control[] { sidebar, followCard, header });
+        placeOverlays();
         Controls.Add(splash);
         splash.BringToFront();
         splash.Paint += DrawSplash;
@@ -343,7 +396,7 @@ sealed class RailView : Form
     void SetSource()
     {
         source.Text = schedule.Demo ? "Démonstration · jusqu’à 14 trajets simulés" :
-            (realtimeStatus.Length == 0 ? "Horaire GTFS · positions estimées" : realtimeStatus);
+            (realtimeStatus.Length == 0 ? (string.IsNullOrWhiteSpace(realtimeKey) ? "Positions estimées · temps réel à configurer" : "Positions estimées · connexion GTFS-RT") : realtimeStatus);
     }
 
     void SetSchedule(Schedule value)
@@ -754,19 +807,101 @@ sealed class RailView : Form
         }
     }
 
+    void ToggleTrainList(bool open)
+    {
+        sidebar.Visible = open;
+        if (open) search.Focus();
+        else
+        {
+            search.Clear();
+            map.Focus();
+        }
+    }
+
     void ShowSelection()
     {
+        if (details == null || followCamera == null) return;
         var selected = trains.FirstOrDefault(train => train.Key == selectedId);
-        if (details != null) details.Visible = selected != null;
-        detail.Visible = selected != null || trains.Count == 0;
-        if (selected != null)
-            detail.Text = (selected.Remaining == 0 ? "À quai · " : "Prochain arrêt · ") + selected.Next.Station.Name +
-                (selected.Remaining == 0 || schedule.Demo ? "" : " · " + selected.Remaining + " min") +
-                (schedule.Demo ? "" : Environment.NewLine + DelayText(selected.Delay)) ;
-        else if (!schedule.Demo && (serviceDate < schedule.First || serviceDate > schedule.Last))
-            detail.Text = "Cet horaire ne couvre pas la date d’aujourd’hui.";
-        else
-            detail.Text = trains.Count == 0 ? "Aucun train pour cette recherche ou à cette heure." : "";
+        followCard.Visible = selected != null;
+        if (selected == null)
+        {
+            cameraFollowing = false;
+            return;
+        }
+
+        var stops = selected.Trip.Calls;
+        int index = stops.IndexOf(selected.Next);
+        followTitle.Text = selected.Trip.Line + "  →  " + stops.Last().Station.Name;
+        followSource.Text = schedule.Demo ? "Démonstration · position simulée" :
+            selected.Delay.HasValue ? "Position estimée · prévision officielle" : "Position estimée · horaire";
+        detail.Text = selected.Next.Station.Name + (selected.Remaining == 0 ? "  ·  À quai" :
+            schedule.Demo ? "" : "  ·  " + selected.Remaining + " min");
+        followProgress.Text = "Arrêt " + (index + 1) + " sur " + stops.Count + "   ·   " +
+            (schedule.Demo ? "Horaire simulé" : DelayText(selected.Delay));
+        timelineTrain = selected;
+        timelineStop = index;
+        followTimeline.Invalidate();
+        var now = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, SwissTime);
+        var prediction = !schedule.Demo && HasFreshRealtime ? realtime.Find(selected.Trip, selected.ServiceDate, now.Date) : null;
+        if (!schedule.Demo)
+        {
+            var delay = prediction == null ? selected.Delay : prediction.DelayThrough(stops, index, selected.ServiceDate, SwissTime);
+            var arrivalTime = selected.ServiceDate.AddSeconds(selected.Next.Arrival + delay.GetValueOrDefault()).ToString("HH:mm");
+            detail.Text = arrivalTime + "  ·  " + detail.Text;
+        }
+        for (int i = 0; i < upcoming.Length; i++)
+        {
+            int stopIndex = index + i + 1;
+            if (stopIndex < 0 || stopIndex >= stops.Count)
+            {
+                upcoming[i].Text = "";
+                continue;
+            }
+            var stop = stops[stopIndex];
+            var delay = prediction == null ? null : prediction.DelayThrough(stops, stopIndex, selected.ServiceDate, SwissTime);
+            string time = selected.ServiceDate.AddSeconds(stop.Arrival + delay.GetValueOrDefault()).ToString("HH:mm");
+            upcoming[i].Text = schedule.Demo ? stop.Station.Name : time + "     " + stop.Station.Name;
+        }
+        followCamera.Text = cameraFollowing ? "Arrêter le suivi" : "Suivre le train";
+        if (cameraFollowing) map.TrackPosition(selected.X, selected.Y);
+    }
+
+    void DrawFollowTimeline(object sender, PaintEventArgs args)
+    {
+        var train = timelineTrain;
+        if (train == null || timelineStop < 0) return;
+        var stops = train.Trip.Calls;
+        int first = Math.Max(0, Math.Min(timelineStop - 1, stops.Count - 4));
+        int last = Math.Min(stops.Count - 1, first + 3);
+        if (last <= first) return;
+        var g = args.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        const int y = 13;
+        int step = (followTimeline.Width - 82) / (last - first);
+        const int left = 41;
+        int right = left + step * (last - first);
+        var colour = dark ? Color.FromArgb(103, 219, 207) : Color.FromArgb(12, 126, 120);
+        double progress = train.Remaining == 0 || timelineStop == 0 ? timelineStop :
+            timelineStop - 1 + Math.Max(0, Math.Min(1, train.Progress));
+        float position = left + (float)(Math.Max(first, Math.Min(last, progress)) - first) * step;
+        using (var track = new Pen(Color.FromArgb(100, Muted), 3))
+        using (var completed = new Pen(colour, 3))
+        using (var fill = new SolidBrush(colour))
+        using (var pending = new SolidBrush(Surface))
+        {
+            g.DrawLine(track, left, y, right, y);
+            g.DrawLine(completed, left, y, position, y);
+            for (int i = first; i <= last; i++)
+            {
+                int x = left + (i - first) * step;
+                g.FillEllipse(i < timelineStop ? fill : pending, x - 4, y - 4, 8, 8);
+                g.DrawEllipse(i == timelineStop ? completed : track, x - 4, y - 4, 8, 8);
+                var caption = new Rectangle(x - 40, 22, 80, 23);
+                TextRenderer.DrawText(g, stops[i].Station.Name, Font, caption, i == timelineStop ? Ink : Muted,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+            }
+            using (var trainDot = DesktopArt.Rounded(new RectangleF(position - 7, y - 6, 14, 12), 3)) g.FillPath(fill, trainDot);
+        }
     }
 
     void DrawTrainRow(object sender, DrawItemEventArgs args)
@@ -922,6 +1057,27 @@ sealed class RailView : Form
             mapRevision = map.Revision;
         }
         g.DrawImageUnscaled(baseMap, 0, 0);
+        var followed = trains.FirstOrDefault(train => train.Key == selectedId);
+        if (followed != null && followed.Path != null)
+        {
+            var segment = new List<PointF>();
+            for (int step = 0; step <= 40; step++)
+            {
+                PointF position, tangent;
+                if (followed.Path.Sample(followed.Progress + (1 - followed.Progress) * step / 40.0, out position, out tangent))
+                {
+                    if (!geography.Contains(position.X, position.Y)) break;
+                    segment.Add(map.Project(position.X, position.Y));
+                }
+            }
+            if (segment.Count > 1)
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var route = new Pen(dark ? Color.FromArgb(93, 221, 211) : Color.FromArgb(12, 126, 120), 3.4f)
+                    { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    g.DrawLines(route, segment.ToArray());
+            }
+        }
         g.SmoothingMode = SmoothingMode.AntiAlias;
         using (var marker = new SolidBrush(DelayColor(null)))
         using (var outline = new Pen(dark ? Color.FromArgb(243, 227, 232) : Color.White, 1.25f) { LineJoin = LineJoin.Round })
@@ -931,6 +1087,11 @@ sealed class RailView : Form
             var p = TrainPoint(train, out angle);
             if (p.X < -18 || p.X > map.Width + 18 || p.Y < -18 || p.Y > map.Height + 18) continue;
             bool active = train.Key == selectedId;
+            if (active && cameraFollowing && map.ZoomLevel >= 5)
+            {
+                DrawTrackedTrain(g, train, p, angle);
+                continue;
+            }
             float radius = (active ? 11 : map.ZoomLevel < 1.4 ? 5.5f : 7) + (preferences.MarkerSize - 1) * 1.6f;
             if (active)
             using (var halo = new SolidBrush(Color.FromArgb(65, Accent)))
@@ -962,6 +1123,27 @@ sealed class RailView : Form
         DrawDelayLegend(g);
         TextRenderer.DrawText(g, "Réseau OFT · swisstopo · Estimations", Font,
             new Point(16, map.Height - 31), Muted);
+    }
+
+    void DrawTrackedTrain(Graphics graphics, Train train, PointF point, double angle)
+    {
+        var state = graphics.Save();
+        graphics.TranslateTransform(point.X, point.Y);
+        graphics.RotateTransform((float)(angle * 180 / Math.PI));
+        using (var body = DesktopArt.Rounded(new RectangleF(-21, -10, 42, 20), 6))
+        using (var paint = new SolidBrush(DelayColor(train.Delay)))
+        using (var edge = new Pen(Color.White, 2))
+        {
+            graphics.FillPath(paint, body);
+            graphics.DrawPath(edge, body);
+            graphics.DrawLine(edge, 11, -5, 11, 5);
+        }
+        graphics.Restore(state);
+        var caption = new Rectangle((int)point.X - 44, (int)point.Y + 24, 88, 24);
+        using (var shape = DesktopArt.Rounded(caption, 8))
+        using (var fill = new SolidBrush(Surface)) graphics.FillPath(fill, shape);
+        TextRenderer.DrawText(graphics, train.Trip.Line, Font, caption, Ink,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
     }
 
     static GraphicsPath Rounded(RectangleF rect, float radius)
@@ -1140,7 +1322,7 @@ sealed class RailView : Form
                 window.Close();
             };
         }
-        if (args.Length == 2 && (args[0] == "--check-ui" || args[0] == "--check-ui-dark" || args[0] == "--check-details" || args[0] == "--check-settings" || args[0] == "--check-details-dark" || args[0] == "--check-settings-dark"))
+        if (args.Length == 2 && (args[0] == "--check-ui" || args[0] == "--check-ui-dark" || args[0] == "--check-follow" || args[0] == "--check-details" || args[0] == "--check-settings" || args[0] == "--check-details-dark" || args[0] == "--check-settings-dark"))
         {
             var check = new Timer { Interval = 3900 };
             window.Shown += (sender, eventArgs) => check.Start();
@@ -1148,7 +1330,7 @@ sealed class RailView : Form
                 check.Stop();
                 try
                 {
-                    if (window.splash.Visible || window.trains.Count < 2) throw new InvalidOperationException("Map did not initialise.");
+                    if (window.splash.Visible || window.trains.Count < 2 || window.sidebar.Visible) throw new InvalidOperationException("Map did not initialise.");
                     if (window.trains.Select(train => window.DelayColor(train.Delay).ToArgb()).Distinct().Count() != 5)
                         throw new InvalidOperationException();
                     if (!window.geography.Contains(7.45, 46.95) || window.geography.Contains(6.02, 46.27) ||
@@ -1156,11 +1338,36 @@ sealed class RailView : Form
                         throw new InvalidOperationException();
                     if (!window.trains.Any(train => window.previousPositions.ContainsKey(train.Key) &&
                         window.previousPositions[train.Key].X != train.X)) throw new InvalidOperationException();
+                    window.ToggleTrainList(true);
                     window.search.Text = "Genève";
                     if (window.trains.Count == 0 || window.trains.Count >= 14) throw new InvalidOperationException();
-                    window.search.Clear();
+                    window.ToggleTrainList(false);
                     window.list.SelectedIndex = 0;
                     if (string.IsNullOrEmpty(window.selectedId)) throw new InvalidOperationException();
+                    window.followCamera.PerformClick();
+                    if (!window.cameraFollowing || !window.followCard.Visible || window.timelineTrain == null || window.map.TargetZoom < 22) throw new InvalidOperationException("Train tracking failed.");
+                    if (args[0] == "--check-follow")
+                    {
+                        window.preferences.Dark = true;
+                        window.ApplyPreferences();
+                        var shot = new Timer { Interval = 1400 };
+                        shot.Tick += (shotSender, shotArgs) => {
+                            shot.Stop();
+                            using (var bitmap = new Bitmap(window.Width, window.Height))
+                            {
+                                window.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+                                bitmap.Save(args[1], System.Drawing.Imaging.ImageFormat.Png);
+                            }
+                            if (window.map.ZoomLevel < 20) Environment.ExitCode = 2;
+                            shot.Dispose();
+                            check.Dispose();
+                            window.Close();
+                        };
+                        shot.Start();
+                        return;
+                    }
+                    window.followCamera.PerformClick();
+                    window.map.ResetView();
                     if (args[0].EndsWith("-dark", StringComparison.Ordinal)) { window.preferences.Dark = true; window.ApplyPreferences(); }
                     if (window.geography.Boundaries.SelectMany(ring => ring).Any(station => {
                         var point = window.map.Project(station.X, station.Y);
@@ -1198,6 +1405,7 @@ sealed class MapPanel : Panel
 {
     public Action<Graphics> PaintScene;
     public Action<Point> Pick;
+    public Action ManualPan;
     float zoom = 1, target = 1;
     public int Revision { get; private set; }
     public bool SmoothZoom = true;
@@ -1219,6 +1427,7 @@ sealed class MapPanel : Panel
         };
         MouseMove += (sender, args) => {
             if (!dragging) return;
+            if (ManualPan != null) ManualPan();
             offset.X += args.X - previous.X; offset.Y += args.Y - previous.Y;
             previous = args.Location;
             Revision++;
@@ -1242,7 +1451,7 @@ sealed class MapPanel : Panel
             Invalidate();
         };
     }
-    PointF CenterPoint { get { return new PointF(Width / 2f, (Height - 32) / 2f); } }
+    PointF CenterPoint { get { return new PointF(Width / 2f, (Height + 34) / 2f); } }
     protected override bool IsInputKey(Keys keyData)
     {
         var key = keyData & Keys.KeyCode;
@@ -1256,19 +1465,39 @@ sealed class MapPanel : Panel
     }
     public float ZoomLevel { get { return zoom; } }
     public void ResetView() { offset = PointF.Empty; zoomPivot = CenterPoint; target = 1; Revision++; Invalidate(); }
-    double ProjectionScale { get { return Math.Max(1, Math.Min(Width / 5.25, (Height - 32) / 3.30)) * zoom; } }
+    double ProjectionScale { get { return Math.Max(1, Math.Min(Width / 5.25, (Height - 146) / 3.30)) * zoom; } }
     public PointF Unproject(int x, int y)
     {
         double scale = ProjectionScale;
         return new PointF((float)(8.225 + (x - Width / 2.0 - offset.X) / scale),
-            (float)(46.815 - (y - (Height - 32) / 2.0 - offset.Y) / (scale * 1.46)));
+            (float)(46.815 - (y - (Height + 34) / 2.0 - offset.Y) / (scale * 1.46)));
     }
+    public float TargetZoom { get { return target; } }
+
+    public void BeginTracking(double longitude, double latitude)
+    {
+        TrackPosition(longitude, latitude);
+        zoomPivot = CenterPoint;
+        target = Math.Max(22, target);
+        Invalidate();
+    }
+
+    public void TrackPosition(double longitude, double latitude)
+    {
+        var point = Project(longitude, latitude);
+        var center = CenterPoint;
+        offset.X += center.X - point.X;
+        offset.Y += center.Y - point.Y;
+        Revision++;
+        Invalidate();
+    }
+
     public void ZoomAtCenter(bool plus) { Zoom(plus, CenterPoint); }
     public PointF Project(double longitude, double latitude)
     {
         double scale = ProjectionScale;
         return new PointF((float)(Width / 2.0 + (longitude - 8.225) * scale + offset.X),
-            (float)((Height - 32) / 2.0 - (latitude - 46.815) * scale * 1.46 + offset.Y));
+            (float)((Height + 34) / 2.0 - (latitude - 46.815) * scale * 1.46 + offset.Y));
     }
     protected override void OnPaint(PaintEventArgs args)
     {
