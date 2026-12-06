@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+
+- Introduce a browser-based Swiss rail map and a standalone HTML release.
+- Show rail stations on the national map and restrict labels to the selected train’s stops in the tracking view.
+- Include Swiss passenger timetables, search, a train tracking camera and upcoming stops.
+
+
 ## 0.3.0
 
 - Expand the map to fill the window and move train search into a collapsible panel.

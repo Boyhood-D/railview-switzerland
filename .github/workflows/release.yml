@@ -1,4 +1,4 @@
-name: Build Windows release
+name: Build web release
 on:
   push:
     tags:
@@ -6,22 +6,21 @@ on:
 permissions:
   contents: read
 jobs:
-  windows:
-    runs-on: windows-latest
+  web:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
       - run: node --test
-      - name: Build portable executable
-        shell: powershell
+      - run: node --check web/app.js
+      - name: Verify version and build standalone page
         run: |
-          $expected = 'v' + (Get-Content package.json -Raw | ConvertFrom-Json).version
-          if ($env:GITHUB_REF_NAME -ne $expected) { throw "Tag does not match package.json" }
-          ./desktop/build.ps1
+          test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"
+          node scripts/bundle-web.mjs web RailView.html
       - uses: actions/upload-artifact@v4
         with:
-          name: RailView-Windows
-          path: dist/RailView.exe
+          name: RailView-Web
+          path: RailView.html
           if-no-files-found: error
