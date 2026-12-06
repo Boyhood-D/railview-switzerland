@@ -4,7 +4,9 @@
 
 A portable Windows map for exploring Switzerland’s rail network and following scheduled passenger trains. The desktop interface is in French.
 
-[Download the Windows portable release](https://github.com/Boyhood-D/railview-switzerland/releases/latest)
+**[Download Windows preview 0.3.0 — train tracking](https://github.com/Boyhood-D/railview-switzerland/releases/download/v0.3.0-preview.1/RailView-Switzerland-v0.3.0-preview.1-Windows.zip)**
+
+[Preview notes and screenshot](https://github.com/Boyhood-D/railview-switzerland/releases/tag/v0.3.0-preview.1) · [Download stable Windows release](https://github.com/Boyhood-D/railview-switzerland/releases/latest)
 
 ![RailView Switzerland in dark mode, displaying the national rail network and the demonstration train list](docs/preview-dark.png)
 
