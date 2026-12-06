@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0-preview.1
+## 0.3.0
 
 - Expand the map to fill the window and move train search into a collapsible panel.
 - Add a train tracking camera and a compact route strip with the next stops and expected arrival times.
